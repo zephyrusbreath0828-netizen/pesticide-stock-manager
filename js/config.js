@@ -12,8 +12,8 @@
  * service_role キーは絶対にここへ書かないでください。
  */
 
-export const SUPABASE_URL = 'https://YOUR-PROJECT-REF.supabase.co';
-export const SUPABASE_ANON_KEY = 'YOUR-ANON-PUBLIC-KEY';
+export const SUPABASE_URL = 'https://wnwowflwfrjxebidfurq.supabase.co';
+export const SUPABASE_ANON_KEY = 'sb_publishable_u4LYlUW4IY5T1OoGAQ86Eg_B1Ejq0nv';
 
 /** アプリのバージョン（画面表示用） */
 export const APP_VERSION = '1.1.0';
