@@ -33,6 +33,7 @@ const MESSAGES = [
   [/未来の日付/i, '使用年月日に未来の日付は指定できません。'],
   [/入荷年月日より前/i, '使用年月日が入荷年月日より前です。'],
   [/Failed to fetch|NetworkError|fetch failed/i, '通信に失敗しました。ネットワーク接続と Supabase の URL を確認してください。'],
+  [/chk_lot_id_format|chk_arrival_seq/i, 'データベースの更新が必要です。sql/migration_v1.1.sql を実行してから、もう一度お試しください。'],
 ];
 
 export function toMessage(error) {
@@ -162,4 +163,51 @@ export async function updateUsage(id, payload) {
 export async function setLotStatus(id, status) {
   return unwrap(await supabase.from('pesticide_master').update({ status }).eq('id', id)
     .select('id, status').single());
+}
+
+
+/* ------------------------------------------------------------ Excel一括取込 */
+/** 入荷日ごとの既存ロット連番（LOT-YYYYMMDD-####）の最大値。 */
+export async function fetchLotSeqMap(dates) {
+  const map = {};
+  await Promise.all(dates.map(async (date) => {
+    const prefix = `LOT-${date.replace(/-/g, '')}-`;
+    const rows = unwrap(await supabase
+      .from('pesticide_master')
+      .select('arrival_seq')
+      .like('lot_id', `${prefix}%`));
+    map[date] = (rows || []).reduce((max, row) => Math.max(max, Number(row.arrival_seq) || 0), 0);
+  }));
+  return map;
+}
+
+/**
+ * まとめて登録する。塊単位で失敗した場合は1件ずつ切り分け、
+ * 受け付けられなかった行だけを failed として返す（エラー行はスキップ）。
+ */
+export async function createPesticidesBulk(rows) {
+  const done = [];
+  const failed = [];
+  const CHUNK = 40;
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    const chunk = rows.slice(i, i + CHUNK);
+    const { data, error } = await supabase
+      .from('pesticide_master')
+      .insert(chunk)
+      .select('id, lot_id, product_name');
+    if (!error) {
+      done.push(...(data || []));
+      continue;
+    }
+    for (const row of chunk) {
+      const single = await supabase
+        .from('pesticide_master')
+        .insert(row)
+        .select('id, lot_id, product_name')
+        .single();
+      if (single.error) failed.push({ row, message: toMessage(single.error) });
+      else done.push(single.data);
+    }
+  }
+  return { done, failed };
 }

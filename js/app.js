@@ -76,9 +76,10 @@ function toast(message, tone = 'ok') {
   toast._t = setTimeout(() => { el.hidden = true; }, 4200);
 }
 
-function openModal(title, html) {
+function openModal(title, html, options = {}) {
   $('#modalTitle').textContent = title;
   $('#modalBody').innerHTML = html;
+  $('#modal .modal-panel').classList.toggle('is-wide', !!options.wide);
   $('#modal').hidden = false;
   document.body.style.overflow = 'hidden';
   const first = $('#modalBody input, #modalBody select, #modalBody button');
@@ -399,6 +400,7 @@ async function viewInventory(root, params, id) {
         <p>1本・1袋＝1ロットとして管理しています。行を押すと詳細と使用履歴が開きます。</p>
       </div>
       <div class="spacer"></div>
+      <button class="btn" type="button" data-action="import">Excel取込</button>
       <a class="btn btn-primary" href="#/register">農薬を登録</a>
     </div>
 
@@ -539,8 +541,10 @@ async function viewRegister(root, params, id) {
     <div class="page-head">
       <div>
         <h2>農薬登録</h2>
-        <p>入荷した容器ごとに1件登録します。ロットIDは入荷年月日から自動で採番されます。</p>
+        <p>入荷した容器ごとに1件登録します。ロットIDは入荷年月日から自動で採番されます。既存のExcelがあればまとめて取り込めます。</p>
       </div>
+      <div class="spacer"></div>
+      <button class="btn" type="button" data-action="import">Excel取込</button>
     </div>
 
     <div class="card form-card">
@@ -1053,3 +1057,289 @@ async function boot() {
 
 console.info(`農薬在庫管理システム v${APP_VERSION}`);
 boot();
+
+/* ---------------------------------------------------------------- Excel一括取込 */
+const impState = { mod: null, parsed: null, busy: false };
+
+async function openImport() {
+  openModal('Excel一括取込', `
+    <ol class="imp-steps" id="impSteps">
+      <li class="is-on"><b>1</b>ファイル選択</li>
+      <li><b>2</b>プレビュー</li>
+      <li><b>3</b>登録結果</li>
+    </ol>
+    <div id="impBody"><div class="empty">読み込んでいます…</div></div>
+  `, { wide: true });
+
+  if (!impState.mod) {
+    try {
+      impState.mod = await import('./excel.js');
+    } catch (err) {
+      $('#impBody').innerHTML = `<div class="card empty"><strong>取込機能を読み込めませんでした</strong>${esc(err.message)}</div>`;
+      return;
+    }
+  }
+  renderImportPick();
+}
+
+function impStep(n) {
+  $$('#impSteps li').forEach((li, i) => {
+    li.classList.toggle('is-on', i === n - 1);
+    li.classList.toggle('is-done', i < n - 1);
+  });
+}
+
+function renderImportPick() {
+  impStep(1);
+  const startRow = impState.mod ? impState.mod.DATA_START_ROW : 5;
+  $('#impBody').innerHTML = `
+    <div class="drop" id="impDrop">
+      <strong>Excel ファイル（.xlsx / .xls）を選択</strong>
+      <p>シート「<b>農薬リスト</b>」の<b>${startRow}行目</b>から読み込みます。ここへのドラッグ＆ドロップも使えます。<br><span class="imp-hint">.xlsx / .xls ・ 20MBまで ・ プレビューは先頭200行</span></p>
+      <div class="drop-actions">
+        <button class="btn btn-sm btn-primary" type="button" id="impPick">ファイルを選択</button>
+        <button class="btn btn-sm btn-ghost" type="button" id="impTpl">テンプレートを保存</button>
+      </div>
+      <input type="file" id="impFile" accept=".xlsx,.xls" hidden>
+    </div>
+    <ul class="imp-legend">
+      <li><span>農薬名</span><b>必須</b></li>
+      <li><span>有効成分</span>任意</li>
+      <li><span>所在①②③</span>連結して保管場所へ</li>
+      <li><span>単位</span>保管容器へ</li>
+      <li><span>購入年月日</span><b>必須</b></li>
+      <li><span>有効期限</span><b>必須</b></li>
+      <li><span>購入時重量</span><b>必須</b></li>
+      <li><span>棚卸時重量</span>空欄なら購入時重量</li>
+    </ul>
+    <p class="form-error" id="impError" hidden></p>
+  `;
+
+  const drop = $('#impDrop');
+  const input = $('#impFile');
+  $('#impPick').addEventListener('click', () => input.click());
+  input.addEventListener('change', () => {
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (file) handleImportFile(file);
+  });
+  ['dragenter', 'dragover'].forEach((type) => drop.addEventListener(type, (event) => {
+    event.preventDefault();
+    drop.classList.add('is-over');
+  }));
+  ['dragleave', 'dragend'].forEach((type) => drop.addEventListener(type, () => drop.classList.remove('is-over')));
+  drop.addEventListener('drop', (event) => {
+    event.preventDefault();
+    drop.classList.remove('is-over');
+    const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+    if (file) handleImportFile(file);
+  });
+  $('#impTpl').addEventListener('click', downloadImportTemplate);
+}
+
+async function handleImportFile(file) {
+  if (!file || impState.busy) return;
+  const showError = (message) => {
+    const el = $('#impError');
+    if (!el) { toast(message, 'err'); return; }
+    el.textContent = message;
+    el.hidden = false;
+  };
+  if (!/\.(xlsx|xls)$/i.test(file.name)) { showError('Excel ファイル（.xlsx / .xls）を選択してください。'); return; }
+  if (file.size > 20 * 1024 * 1024) { showError('ファイルサイズが20MBを超えています。'); return; }
+
+  const xls = impState.mod;
+  const errEl = $('#impError');
+  if (errEl) errEl.hidden = true;
+  impStep(2);
+  $('#impBody').innerHTML = '<div class="empty">シートを読み込んでいます…</div>';
+
+  try {
+    const parsed = await xls.parseFile(file);
+    if (!parsed.totalRows) throw new Error(`シート「${parsed.sheetName}」の${xls.DATA_START_ROW}行目以降にデータがありません。`);
+    const dates = xls.arrivalDates(parsed.records);
+    const seqMap = dates.length ? await db.fetchLotSeqMap(dates) : {};
+    xls.applyLotIds(parsed.records, seqMap);
+    impState.parsed = parsed;
+    renderImportPreview();
+  } catch (err) {
+    renderImportPick();
+    impStep(1);
+    showError(err.message);
+  }
+}
+
+function renderImportPreview() {
+  impStep(2);
+  const parsed = impState.parsed;
+  const shown = parsed.records.slice(0, 200);
+  const hidden = parsed.records.length - shown.length;
+
+  const body = shown.map((record) => {
+    const d = record.data;
+    const verdict = record.valid
+      ? `<span class="chip" data-s="${record.status}">${record.status}</span>`
+      : '<span class="imp-badge">スキップ</span>';
+    const why = record.errors.join(' / ');
+    const note = record.warnings.map((w) => `※${w}`).join(' / ');
+    return `
+      <tr class="${record.valid ? '' : 'imp-row-err'}">
+        <td data-label="行" class="num">${record.rowNo}</td>
+        <td data-label="農薬名">${esc(d.product_name) || '<span class="muted">—</span>'}</td>
+        <td data-label="所在">${esc(d.storage_location) || '<span class="muted">—</span>'}</td>
+        <td data-label="単位">${esc(d.container_type) || '<span class="muted">—</span>'}</td>
+        <td data-label="購入年月日" class="mono">${d.arrival_date || '—'}</td>
+        <td data-label="有効期限" class="mono">${d.expiry_date || '—'}</td>
+        <td data-label="購入時" class="num">${d.initial_weight === null ? '—' : num(d.initial_weight)}</td>
+        <td data-label="棚卸時" class="num">${d.current_weight === null ? '—' : num(d.current_weight)}</td>
+        <td data-label="ロットID" class="mono">${record.lot_id || '—'}</td>
+        <td data-label="判定">${verdict}${why ? `<span class="imp-why">${esc(why)}</span>` : ''}${note ? `<span class="imp-warn">${esc(note)}</span>` : ''}</td>
+      </tr>`;
+  }).join('');
+
+  const skipNote = parsed.errorCount
+    ? `エラー ${parsed.errorCount} 行はスキップします（赤い行）。`
+    : 'すべての行を登録できます。';
+
+  $('#impBody').innerHTML = `
+    <div class="imp-sum">
+      <div><span>ファイル</span><strong style="font-family:var(--mono);font-size:11.5px">${esc(parsed.fileName || '')}</strong></div>
+      <div><span>シート</span><strong style="font-size:12.5px">${esc(parsed.sheetName)}</strong></div>
+      <div><span>読込行</span><strong>${parsed.totalRows}<em>行</em></strong></div>
+      <div><span>登録対象</span><strong>${parsed.validCount}<em>件</em></strong></div>
+      <div><span>スキップ</span><strong style="color:${parsed.errorCount ? 'var(--red)' : 'var(--ink-3)'}">${parsed.errorCount}<em>行</em></strong></div>
+    </div>
+
+    <div class="imp-scroll">
+      <table class="data imp-table">
+        <thead>
+          <tr><th>行</th><th>農薬名</th><th>所在</th><th>単位</th><th>購入年月日</th><th>有効期限</th><th>購入時</th><th>棚卸時</th><th>ロットID</th><th>判定</th></tr>
+        </thead>
+        <tbody>${body}</tbody>
+      </table>
+    </div>
+    ${hidden > 0 ? `<p class="imp-note">プレビューは先頭200行まで表示しています（残り ${hidden} 行も取り込み対象です）。</p>` : ''}
+    <p class="imp-note">
+      ${skipNote}
+      ロットIDは入荷日ごとに <b>LOT-YYYYMMDD-0001</b> の連番で採番します（既存の取込分があれば続きの番号）。
+      状態は棚卸時重量が0より大きければ「未使用」、0なら「使用済」で登録します。
+    </p>
+    <p class="form-error" id="impError2" hidden></p>
+    <div class="form-actions">
+      <button class="btn btn-primary" type="button" id="impRun" ${parsed.validCount ? '' : 'disabled'}>${parsed.validCount}件を登録する</button>
+      <button class="btn btn-ghost" type="button" id="impBack">別のファイルを選ぶ</button>
+    </div>
+  `;
+
+  $('#impBack').addEventListener('click', () => { impState.parsed = null; renderImportPick(); });
+  $('#impRun').addEventListener('click', runImport);
+}
+
+async function runImport() {
+  if (impState.busy) return;
+  const xls = impState.mod;
+  const payload = xls.toPayload(impState.parsed.records);
+  if (!payload.length) return;
+  impState.busy = true;
+  const button = $('#impRun');
+  button.disabled = true;
+  button.textContent = '登録しています…';
+  const errEl = $('#impError2');
+  if (errEl) errEl.hidden = true;
+  try {
+    const result = await db.createPesticidesBulk(payload);
+    impState.busy = false;
+    renderImportResult(result.done, result.failed);
+  } catch (err) {
+    impState.busy = false;
+    button.disabled = false;
+    button.textContent = `${payload.length}件を登録する`;
+    if (errEl) { errEl.textContent = err.message; errEl.hidden = false; } else { toast(err.message, 'err'); }
+  }
+}
+
+function renderImportResult(done, failed) {
+  impStep(3);
+  const parsed = impState.parsed;
+  const skipped = parsed ? parsed.records.filter((record) => !record.valid) : [];
+  const skipTotal = skipped.length + failed.length;
+
+  const failedByLot = new Map(failed.map((item) => [item.row.lot_id, item.message]));
+  const reasons = [
+    ...skipped.map((record) => ({
+      rowNo: record.rowNo,
+      name: record.data.product_name,
+      lot: '—',
+      why: record.errors.join(' / '),
+    })),
+    ...failed.map((item) => ({
+      rowNo: '—',
+      name: item.row.product_name,
+      lot: item.row.lot_id,
+      why: item.message,
+    })),
+  ];
+
+  const reasonTable = reasons.length ? `
+    <div class="imp-scroll" style="margin-top:14px">
+      <table class="data imp-table">
+        <thead><tr><th>行</th><th>農薬名</th><th>ロットID</th><th>理由</th></tr></thead>
+        <tbody>
+          ${reasons.map((r) => `
+            <tr class="imp-row-err">
+              <td data-label="行" class="num">${r.rowNo}</td>
+              <td data-label="農薬名">${esc(r.name) || '—'}</td>
+              <td data-label="ロットID" class="mono">${esc(r.lot) || '—'}</td>
+              <td data-label="理由" class="imp-why">${esc(r.why)}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>` : '';
+
+  $('#impBody').innerHTML = `
+    <div class="imp-sum">
+      <div><span>登録できた件数</span><strong style="color:var(--pine)">${done.length}<em>件</em></strong></div>
+      <div><span>スキップ</span><strong style="color:${skipTotal ? 'var(--red)' : 'var(--ink-3)'}">${skipTotal}<em>行</em></strong></div>
+      <div><span>ファイル</span><strong style="font-size:11.5px">${esc(parsed ? parsed.fileName : '')}</strong></div>
+    </div>
+    <p class="imp-note">${done.length}件を登録しました。${failedByLot.size ? 'データベース側で受け付けられなかった行は下に表示しています。' : ''}</p>
+    ${reasonTable}
+    <div class="form-actions">
+      <a class="btn btn-primary" href="#/inventory">農薬一覧で確認する</a>
+      <button class="btn btn-ghost" type="button" id="impAgain">続けて取り込む</button>
+    </div>
+  `;
+
+  const again = $('#impAgain');
+  if (again) again.addEventListener('click', () => { impState.parsed = null; renderImportPick(); });
+  if (done.length) toast(`${done.length}件を取り込みました。`);
+}
+
+async function downloadImportTemplate() {
+  try {
+    const xls = impState.mod;
+    const XLSX = await xls.loadXlsx();
+    const bytes = xls.buildTemplate(XLSX);
+    const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = '農薬取込テンプレート.xlsx';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+document.addEventListener('click', (event) => {
+  const trigger = event.target.closest('[data-action="import"]');
+  if (trigger) {
+    event.preventDefault();
+    openImport();
+    return;
+  }
+  if (event.target.closest('#modal [href^="#/"]')) closeModal();
+});

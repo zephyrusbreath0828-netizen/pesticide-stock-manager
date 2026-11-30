@@ -63,12 +63,12 @@ create table if not exists public.pesticide_master (
   constraint chk_initial_weight  check (initial_weight > 0),
   constraint chk_current_weight  check (current_weight >= 0),
   constraint chk_expiry_order    check (expiry_date >= arrival_date),
-  constraint chk_lot_id_format   check (lot_id ~ '^[0-9]{8}-[0-9]{3}$'),
-  constraint chk_arrival_seq     check (arrival_seq between 1 and 999)
+  constraint chk_lot_id_format   check (lot_id ~ '^[0-9]{8}-[0-9]{3}$' or lot_id ~ '^LOT-[0-9]{8}-[0-9]{4}$'),
+  constraint chk_arrival_seq     check (arrival_seq between 1 and 9999)
 );
 
 comment on table  public.pesticide_master is '農薬在庫マスター（容器単位）';
-comment on column public.pesticide_master.lot_id is 'ロットID = YYYYMMDD-001（入荷年月日＋同一日連番）';
+comment on column public.pesticide_master.lot_id is 'ロットID = YYYYMMDD-001（登録画面）／LOT-YYYYMMDD-0001（Excel取込）';
 comment on column public.pesticide_master.arrival_seq is '枝番（同一入荷年月日の中での連番）';
 comment on column public.pesticide_master.current_weight is '現在重量（使用履歴の最新 weight_after で自動更新）';
 
@@ -145,19 +145,26 @@ begin
     hashtext('pesticide_lot_seq_' || to_char(new.arrival_date, 'YYYYMMDD'))
   );
 
-  if new.arrival_seq is null or new.arrival_seq <= 0 then
-    select coalesce(max(arrival_seq), 0) + 1
-      into v_seq
-      from public.pesticide_master
-     where arrival_date = new.arrival_date;
-    new.arrival_seq := v_seq;
-  end if;
+  if new.lot_id is not null and new.lot_id ~ '^(LOT-)?[0-9]{8}-[0-9]{3,4}$' then
+    -- Excel取込などで明示指定されたロットIDはそのまま使う
+    if new.arrival_seq is null or new.arrival_seq <= 0 then
+      new.arrival_seq := coalesce(nullif(regexp_replace(new.lot_id, '^.*-', ''), '')::integer, 1);
+    end if;
+  else
+    if new.arrival_seq is null or new.arrival_seq <= 0 then
+      select coalesce(max(arrival_seq), 0) + 1
+        into v_seq
+        from public.pesticide_master
+       where arrival_date = new.arrival_date;
+      new.arrival_seq := v_seq;
+    end if;
 
-  if new.arrival_seq > 999 then
-    raise exception '同一日の登録が999件を超えました。入荷年月日を確認してください。';
-  end if;
+    if new.arrival_seq > 999 then
+      raise exception '同一日の登録が999件を超えました。入荷年月日を確認してください。';
+    end if;
 
-  new.lot_id := to_char(new.arrival_date, 'YYYYMMDD') || '-' || lpad(new.arrival_seq::text, 3, '0');
+    new.lot_id := to_char(new.arrival_date, 'YYYYMMDD') || '-' || lpad(new.arrival_seq::text, 3, '0');
+  end if;
 
   -- 初期値の補完
   if new.current_weight is null then

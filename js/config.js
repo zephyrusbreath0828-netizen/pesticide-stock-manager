@@ -12,11 +12,11 @@
  * service_role キーは絶対にここへ書かないでください。
  */
 
-export const SUPABASE_URL = 'https://wnwowflwfrjxebidfurq.supabase.co';
-export const SUPABASE_ANON_KEY = 'sb_publishable_u4LYlUW4IY5T1OoGAQ86Eg_B1Ejq0nv';
+export const SUPABASE_URL = 'https://YOUR-PROJECT-REF.supabase.co';
+export const SUPABASE_ANON_KEY = 'YOUR-ANON-PUBLIC-KEY';
 
 /** アプリのバージョン（画面表示用） */
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 
 /** 在庫不足と判定する割合（初期重量に対する現在重量）。DB 側の 0.2 と揃える。 */
 export const LOW_STOCK_RATIO = 0.2;
