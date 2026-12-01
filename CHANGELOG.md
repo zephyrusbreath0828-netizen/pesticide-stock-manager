@@ -1,5 +1,20 @@
 # 変更履歴
 
+## v1.2.1（2026-12-01）
+
+### 修正
+- **`column v_usage.field_name does not exist` を修正**。原因はデータベースが v1.0 のまま（画面だけ v1.2）で、
+  `pesticide_usage` / `v_usage` に v1.1 以降の列が無かったこと。`sql/upgrade_v1.2.1.sql` で解消。
+- `sql/upgrade_v1.2.1.sql` を追加：v1.0 / v1.1 / v1.2.0 のどの状態からでも 1 回で v1.2.1 に揃う冪等スクリプト。
+  - 実行前に全テーブルを `upgrade_snapshot_v121` へ自動スナップショット（アップデート前バックアップ）
+  - Excel 取込ロット（`LOT-YYYYMMDD-0001`）を `excel_protect_v121` へ退避
+  - 不足列は `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` のみ。`DROP TABLE` / `TRUNCATE` は不使用
+  - `v_usage` を再作成（`field_name` / `house_name` / `checker` / `spray_record_id` /
+    `usage_count` / `stock_before` / `stock_after` を含む 25 列）
+  - v1.0 の生成列 `used_weight` は `DROP EXPRESSION` で通常列化（既存の使用量を保持）
+- 画面側：列・テーブル不足（`42703` / `PGRST205`）を検出したら
+  「v1.2.1 の SQL を実行してください」と案内するメッセージに変更。
+
 ## v1.2.0（2026-12-01）
 
 ### 追加

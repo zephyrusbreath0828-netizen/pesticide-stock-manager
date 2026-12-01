@@ -1,4 +1,4 @@
-# 農薬在庫管理システム v1.2.0
+# 農薬在庫管理システム v1.2.1
 
 農薬の入荷・保管・在庫・使用履歴・防除記録を一元管理する Web アプリケーションです。
 防除用薬剤希釈倍率計算記録書を電子化し、防除記録を保存すると **使用履歴の生成 → 在庫の減算 → 監査ログの記録** まで自動で行います。
@@ -202,7 +202,7 @@ Supabase の **Database → Backups** に日次バックアップが保存され
 ## ファイル構成
 
 ```
-pesticide-stock-manager-v1.2.0/
+pesticide-stock-manager-v1.2.1/
 ├── index.html              画面
 ├── css/app.css             スタイル
 ├── js/env.js               接続情報（同梱・設定済み）
@@ -218,3 +218,15 @@ pesticide-stock-manager-v1.2.0/
 ```
 
 同梱の `assets/vendor/xlsx.full.min.js` は SheetJS Community Edition 0.20.3（Apache License 2.0）です。外部フォント・外部 API には依存しません。
+
+---
+
+## 既存環境のアップデート（v1.2.1）
+
+すでに Supabase で運用中の場合、**`sql/upgrade_v1.2.1.sql` を SQL Editor で1回実行**してください。
+新規構築の場合のみ `sql/database_schema.sql` を使います。
+
+- 実行前に全テーブルのスナップショットを自動作成（`upgrade_snapshot_v121`）
+- Excel 取込ロットは `excel_protect_v121` に退避
+- `DROP TABLE` / `TRUNCATE` は行わない（既存データは全件保持）
+- 詳しい手順と差分の根拠：`docs/UPGRADE_v1.2.1.md`

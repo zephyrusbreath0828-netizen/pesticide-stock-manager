@@ -72,7 +72,8 @@ begin
        where table_schema = 'public' and table_name = 'pesticide_usage'
          and column_name = 'used_weight' and is_generated <> 'NEVER'
     ) then
-      alter table public.pesticide_usage drop column used_weight cascade;
+      -- 生成列の「式」だけを外して通常列に変換する（既存の値は保持される）
+      alter table public.pesticide_usage alter column used_weight drop expression;
     end if;
 
     alter table public.pesticide_usage add column if not exists used_weight numeric(12,3) not null default 0;
