@@ -4,14 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light">
-<meta name="description" content="農薬の入荷・保管・使用履歴を記録し、在庫量と有効期限を管理するシステム">
+<meta name="description" content="農薬の入荷・保管・在庫・使用履歴・防除記録を一元管理するシステム">
 <title>農薬在庫管理システム</title>
 <link rel="stylesheet" href="./css/app.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314413A'/%3E%3Cpath d='M16 6c4.2 3.4 6.4 6.6 6.4 10.4a6.4 6.4 0 0 1-12.8 0C9.6 12.6 11.8 9.4 16 6Z' fill='none' stroke='%23D8E8E1' stroke-width='1.7'/%3E%3Cpath d='M16 12v12' stroke='%23D8E8E1' stroke-width='1.3'/%3E%3C/svg%3E">
 </head>
 <body>
 
-<!-- 起動中 -->
 <div id="boot" class="boot">読み込んでいます…</div>
 
 <!-- セットアップ未完了（Supabase の接続情報が未設定） -->
@@ -24,7 +23,7 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';</pre>
     <ol>
       <li>Supabase でプロジェクトを作成する</li>
       <li><code>sql/database_schema.sql</code> を SQL Editor で実行する</li>
-      <li><code>sql/seed_data.sql</code> を実行してサンプルデータを入れる</li>
+      <li><code>sql/sample_data.sql</code> を実行してサンプルデータを入れる</li>
       <li>Authentication → Users でユーザーを作成する</li>
       <li>Project Settings → API の URL と anon public キーを <code>js/config.js</code> に貼る</li>
     </ol>
@@ -43,8 +42,8 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';</pre>
       </div>
     </div>
     <div>
-      <h1>入荷から使用まで、<br>ロット単位で追跡する。</h1>
-      <p>容器ごとの在庫量と有効期限を記録し、使用履歴を残します。農薬取締法に基づく帳簿の考え方に沿って、誰がいつ何を使ったかを後から確認できます。</p>
+      <h1>防除記録から、<br>在庫と使用履歴がつながる。</h1>
+      <p>防除用薬剤希釈倍率計算記録書を電子化し、散布の記録から使用履歴と在庫の減算を行います。農薬取締法に基づく帳簿の考え方に沿って、誰がいつどこで何を使ったかを後から確認できます。</p>
     </div>
     <p class="auth-meta">v1.1.0 ／ Supabase × PostgreSQL ／ Vercel</p>
   </div>
@@ -95,9 +94,10 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';</pre>
       <a href="#/dashboard" data-nav="dashboard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="8" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="3" y="15" width="7" height="6" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/></svg><span>ダッシュボード</span></a>
       <a href="#/inventory" data-nav="inventory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l3-4h12l3 4v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/><path d="M3 8h18M9 12h6"/></svg><span>農薬一覧</span></a>
       <a href="#/register" data-nav="register"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>農薬登録</span></a>
-      <a href="#/usage/new" data-nav="usage-new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11Z"/></svg><span>使用履歴入力</span></a>
+      <a href="#/spray" data-nav="spray"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18h16M6 18V9h4v9M14 18V5h5v13"/><path d="M14 9h5M10 6h4"/></svg><span>防除記録</span></a>
       <a href="#/usage" data-nav="usage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg><span>使用履歴一覧</span></a>
-      <a href="#/export" data-nav="export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg><span>CSV出力</span></a>
+      <a href="#/ledger" data-nav="ledger"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg><span>農薬使用台帳</span></a>
+      <a href="#/export" data-nav="export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg><span>CSV・帳票出力</span></a>
     </nav>
     <div class="rail-foot">
       <div class="rail-user"><span id="railEmail">—</span></div>
@@ -112,8 +112,9 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';</pre>
         <div class="sub" id="pageSub">—</div>
       </div>
       <div class="spacer"></div>
-      <a class="btn btn-sm" href="#/usage/new">使用を記録</a>
-      <button class="btn btn-sm" type="button" data-action="import">Excel取込</button>
+      <a class="btn btn-sm" href="#/usage/new" data-optional="1">使用を記録</a>
+      <a class="btn btn-sm" href="#/spray/new">防除記録を作成</a>
+      <button class="btn btn-sm" type="button" data-action="import" data-optional="1">Excel取込</button>
       <a class="btn btn-sm btn-primary" href="#/register">農薬を登録</a>
     </header>
 
@@ -123,8 +124,8 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';</pre>
   <nav class="tabbar" aria-label="モバイルメニュー">
     <a href="#/dashboard" data-nav="dashboard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="8" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="3" y="15" width="7" height="6" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/></svg><span>ホーム</span></a>
     <a href="#/inventory" data-nav="inventory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l3-4h12l3 4v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/><path d="M3 8h18M9 12h6"/></svg><span>在庫</span></a>
-    <a href="#/usage/new" data-nav="usage-new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11Z"/></svg><span>使用記録</span></a>
-    <a href="#/usage" data-nav="usage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg><span>履歴</span></a>
+    <a href="#/spray" data-nav="spray"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18h16M6 18V9h4v9M14 18V5h5v13"/><path d="M14 9h5M10 6h4"/></svg><span>防除</span></a>
+    <a href="#/ledger" data-nav="ledger"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg><span>台帳</span></a>
     <a href="#/export" data-nav="export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg><span>出力</span></a>
   </nav>
 </div>
@@ -142,6 +143,9 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';</pre>
 </div>
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<!-- 印刷・PDF 出力用（画面には出さない） -->
+<div id="printDoc" class="print-doc" aria-hidden="true"></div>
 
 <script type="module" src="./js/app.js"></script>
 </body>

@@ -1,26 +1,29 @@
-/* ==========================================================================
-   農薬在庫管理システム v1.0.0 — 画面ロジック
-   依存: ./db.js（Supabase）、./config.js
-   ========================================================================== */
+/**
+ * 農薬在庫管理システム v1.1.0 — 画面ロジック
+ */
 import * as db from './db.js';
-import { APP_VERSION } from './config.js';
+import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, DOSE_FACTOR, WEIGHT_UNIT } from './config.js';
+import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 
+/* ---------------------------------------------------------------- 共通 */
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
 const STATUSES = ['未使用', '使用中', '使用済', '期限切れ', '廃棄'];
 const TITLES = {
-  dashboard: ['ダッシュボード', '在庫と期限の全体像'],
-  inventory: ['農薬一覧', '容器単位のロット一覧'],
+  dashboard: ['ダッシュボード', '在庫と防除記録の状況'],
+  inventory: ['農薬一覧', '容器（ロット）ごとの在庫'],
   register: ['農薬登録', '入荷した容器を登録'],
-  'usage-new': ['使用履歴入力', '使用量を記録'],
-  usage: ['使用履歴一覧', '誰がいつ何を使ったか'],
-  export: ['CSV出力', '帳簿・報告用のデータ出力'],
+  spray: ['防除記録', '防除用薬剤希釈倍率計算記録書'],
+  'spray-new': ['防除記録の作成', '散布内容と薬剤を入力'],
+  usage: ['使用履歴一覧', '誰がいつどこで何を使ったか'],
+  'usage-new': ['使用履歴の入力', '手作業で使用量を記録'],
+  ledger: ['農薬使用台帳', '期間で集計する使用実績'],
+  export: ['CSV・帳票出力', 'CSV / Excel / PDF'],
 };
 
 const state = { session: null, route: 'dashboard', params: {}, renderId: 0, cache: {} };
 
-/* ---------------------------------------------------------------- utility */
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
@@ -28,42 +31,34 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
 const num = (v, digits = 3) => {
   if (v === null || v === undefined || v === '') return '—';
   const n = Number(v);
-  if (!Number.isFinite(n)) return esc(v);
-  return n.toLocaleString('ja-JP', { maximumFractionDigits: digits });
+  if (!Number.isFinite(n)) return '—';
+  return n.toFixed(digits).replace(/\.?0+$/, '') || '0';
 };
 
-const dateJP = (iso) => {
-  if (!iso) return '—';
-  const [y, m, d] = String(iso).slice(0, 10).split('-');
-  return `${y}/${m}/${d}`;
+const pad = (n) => String(n).padStart(2, '0');
+const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const todayISO = () => iso(new Date());
+const dateJP = (value) => {
+  if (!value) return '—';
+  const s = String(value).slice(0, 10);
+  return s.replace(/-/g, '/');
 };
+const monthStart = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-01`; };
 
-const todayISO = () => {
-  const d = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-};
-
-const levelOf = (days) => {
-  const n = Number(days);
-  if (n < 30) return 'red';
-  if (n < 90) return 'orange';
-  if (n < 180) return 'yellow';
+function levelOf(days) {
+  if (days === null || days === undefined) return 'green';
+  if (days < 30) return 'red';
+  if (days < 90) return 'orange';
+  if (days < 180) return 'yellow';
   return 'green';
-};
+}
 
-const levelLabel = { green: '180日以上', yellow: '180日未満', orange: '90日未満', red: '30日未満' };
-
-const daysCell = (days) => {
+function daysCell(days) {
+  if (days === null || days === undefined) return '—';
   const n = Number(days);
-  const level = levelOf(n);
-  const width = Math.max(4, Math.min(100, (Math.max(0, Math.min(180, n)) / 180) * 100));
-  const text = n < 0 ? `${Math.abs(n)}日超過` : `あと${n}日`;
-  return `<div class="days" data-level="${level}">
-    <span class="meter"><i style="width:${width.toFixed(1)}%"></i></span>
-    <em>${text}</em>
-  </div>`;
-};
+  if (n < 0) return `期限切れ ${Math.abs(n)}日`;
+  return `あと ${n} 日`;
+}
 
 const statusChip = (status) => `<span class="chip" data-s="${esc(status)}">${esc(status)}</span>`;
 
@@ -92,119 +87,102 @@ function closeModal() {
   document.body.style.overflow = '';
 }
 
-/* ---------------------------------------------------------------- CSV */
-function toCsv(columns, rows) {
-  const quote = (v) => {
-    const s = v === null || v === undefined ? '' : String(v);
-    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const lines = [columns.map((c) => quote(c.label)).join(',')];
-  for (const row of rows) {
-    lines.push(columns.map((c) => quote(typeof c.value === 'function' ? c.value(row) : row[c.value])).join(','));
-  }
-  return '\uFEFF' + lines.join('\r\n') + '\r\n';
-}
-
-function downloadCsv(filename, content) {
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
+$('#modalClose').addEventListener('click', closeModal);
+$('#modal').addEventListener('click', (event) => { if (event.target.id === 'modal') closeModal(); });
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeModal(); });
 
 /* ---------------------------------------------------------------- 認証 */
 let authMode = 'signin';
 
-function renderAuth() {
-  $('#boot').hidden = true;
-  $('#app').hidden = true;
-  $('#auth').hidden = false;
-  $('#authForm').password.autocomplete = authMode === 'signin' ? 'current-password' : 'new-password';
-  $('#authTitle').textContent = authMode === 'signin' ? 'ログイン' : 'アカウント登録';
-  $('#authSubmit').textContent = authMode === 'signin' ? 'ログイン' : '登録する';
-  $('#tabSignIn').setAttribute('aria-selected', String(authMode === 'signin'));
-  $('#tabSignUp').setAttribute('aria-selected', String(authMode === 'signup'));
+function setAuthMode(mode) {
+  authMode = mode;
+  const isSignIn = mode === 'signin';
+  $('#tabSignIn').setAttribute('aria-selected', String(isSignIn));
+  $('#tabSignUp').setAttribute('aria-selected', String(!isSignIn));
+  $('#authTitle').textContent = isSignIn ? 'ログイン' : '新規登録';
+  $('#authSubmit').textContent = isSignIn ? 'ログイン' : '登録する';
   $('#authError').hidden = true;
   $('#authInfo').hidden = true;
 }
 
-function showApp() {
-  $('#boot').hidden = true;
-  $('#auth').hidden = true;
-  $('#setupNotice').hidden = true;
-  $('#app').hidden = false;
-  $('#railEmail').textContent = state.session?.user?.email || '—';
-  $('#railEmail').title = state.session?.user?.email || '';
-}
-
-$('#tabSignIn').addEventListener('click', () => { authMode = 'signin'; renderAuth(); });
-$('#tabSignUp').addEventListener('click', () => { authMode = 'signup'; renderAuth(); });
+$('#tabSignIn').addEventListener('click', () => setAuthMode('signin'));
+$('#tabSignUp').addEventListener('click', () => setAuthMode('signup'));
 
 $('#authForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
+  const email = form.email.value.trim();
+  const password = form.password.value;
   const errEl = $('#authError');
   const infoEl = $('#authInfo');
-  const submit = $('#authSubmit');
   errEl.hidden = true;
   infoEl.hidden = true;
-  submit.disabled = true;
-  submit.textContent = authMode === 'signin' ? 'ログイン中…' : '登録中…';
+
+  if (!email || !password) {
+    errEl.textContent = 'メールアドレスとパスワードを入力してください。';
+    errEl.hidden = false;
+    return;
+  }
+
+  const button = $('#authSubmit');
+  button.disabled = true;
   try {
     if (authMode === 'signin') {
-      state.session = await db.signIn(form.email.value.trim(), form.password.value);
-      showApp();
-      if (!location.hash) location.hash = '#/dashboard';
-      await route();
+      await db.signIn(email, password);
     } else {
-      const data = await db.signUp(form.email.value.trim(), form.password.value);
-      if (data.session) {
-        state.session = data.session;
-        showApp();
-        location.hash = '#/dashboard';
-        await route();
-      } else {
-        infoEl.textContent = '確認メールを送信しました。メール内のリンクを開いてからログインしてください。';
-        infoEl.hidden = false;
-      }
+      const result = await db.signUp(email, password);
+      if (result.session) return;
+      infoEl.textContent = '確認メールを送信しました。メールのリンクを開いてからログインしてください。';
+      infoEl.hidden = false;
     }
   } catch (err) {
     errEl.textContent = err.message;
     errEl.hidden = false;
   } finally {
-    submit.disabled = false;
-    submit.textContent = authMode === 'signin' ? 'ログイン' : '登録する';
+    button.disabled = false;
   }
 });
 
 $('#signOutBtn').addEventListener('click', async () => {
   await db.signOut();
-  state.session = null;
   location.hash = '';
-  renderAuth();
+  location.reload();
 });
+
+function showApp(session) {
+  state.session = session;
+  $('#boot').hidden = true;
+  $('#auth').hidden = true;
+  $('#setupNotice').hidden = true;
+  $('#app').hidden = false;
+  $('#railEmail').textContent = session?.user?.email || '—';
+  if (!location.hash) location.hash = '#/dashboard';
+  route();
+}
 
 /* ---------------------------------------------------------------- ルーティング */
 function parseRoute() {
   const raw = location.hash.replace(/^#\/?/, '');
-  const [name, qs] = raw.split('?');
+  const [path, qs] = raw.split('?');
+  const name = path.split('/')[0] || 'dashboard';
   const params = {};
   new URLSearchParams(qs || '').forEach((v, k) => { params[k] = v; });
-  return { name: name || 'dashboard', params };
+  const parts = path.split('/');
+  const sub = parts[1] || '';
+  if (sub && sub !== 'new') params.id = sub;
+  return { name: sub === 'new' ? `${name}-new` : name, params };
 }
 
 const ROUTES = {
-  dashboard: viewDashboard,
-  inventory: viewInventory,
-  register: viewRegister,
-  'usage-new': viewUsageNew,
-  usage: viewUsage,
-  export: viewExport,
+  dashboard: () => viewDashboard(),
+  inventory: (root, params, id) => viewInventory(root, params, id),
+  register: (root, params, id) => viewRegister(root, params, id),
+  spray: (root, params, id) => viewSpray(root, params, id),
+  'spray-new': (root, params, id) => viewSprayForm(root, params, id),
+  usage: (root, params, id) => viewUsage(root, params, id),
+  'usage-new': (root, params, id) => viewUsageNew(root, params, id),
+  ledger: (root, params, id) => viewLedger(root, params, id),
+  export: (root, params, id) => viewExport(root, params, id),
 };
 
 async function route() {
@@ -213,7 +191,7 @@ async function route() {
   const view = ROUTES[name] ? name : 'dashboard';
   state.route = view;
   state.params = params;
-  const [title, sub] = TITLES[view];
+  const [title] = TITLES[view] || TITLES.dashboard;
   $('#pageSub').textContent = `${title} ／ ${dateJP(todayISO())} 現在`;
   document.title = `${title}｜農薬在庫管理システム`;
   $$('[data-nav]').forEach((el) => el.classList.toggle('is-active', el.dataset.nav === view));
@@ -233,151 +211,128 @@ async function route() {
 window.addEventListener('hashchange', route);
 
 /* ---------------------------------------------------------------- ダッシュボード */
-async function viewDashboard(root, params, id) {
-  const { metrics: m, alerts, recent } = await db.fetchDashboard();
-  if (id !== state.renderId) return;
+async function viewDashboard() {
+  const { metrics: m, alerts, sprays, recent } = await db.fetchDashboard();
 
-  const signals = [
-    ['登録農薬数', m.total_count, 'ロット', '', '#/inventory', 'pine'],
-    ['使用中農薬数', m.in_use_count, '件', '在庫が残っている', '#/inventory?status=' + encodeURIComponent('使用中'), 'green'],
-    ['期限180日以内', m.expiring_180, '件', 'うち90日以内 ' + m.expiring_90, '#/inventory?level=d180', 'yellow'],
-    ['期限90日以内', m.expiring_90, '件', 'うち30日以内 ' + m.expiring_30, '#/inventory?level=d90', 'orange'],
-    ['期限30日以内', m.expiring_30, '件', '早めに使い切る', '#/inventory?level=d30', 'red'],
-    ['在庫不足', m.low_stock_count, '件', '初期重量の20%以下', '#/inventory?level=low', 'red'],
+  const kpis = [
+    ['登録農薬数', m.total_count, 'ロット', '#/inventory', 'pine'],
+    ['使用中農薬数', m.in_use_count, '件', `#/inventory?status=${encodeURIComponent('使用中')}`, 'green'],
+    ['期限180日以内', m.expiring_180, '件', '#/inventory?level=d180', 'yellow'],
+    ['期限90日以内', m.expiring_90, '件', '#/inventory?level=d90', 'orange'],
+    ['期限30日以内', m.expiring_30, '件', '#/inventory?level=d30', 'red'],
+    ['在庫不足', m.low_stock_count, '件', '#/inventory?level=low', 'red'],
   ];
 
-  const low = alerts.filter((a) => a.is_low_stock && a.status !== '廃棄').slice(0, 5);
-  const expiring = alerts.slice(0, 6);
+  const near = (alerts || []).slice(0, 5);
+  const low = (alerts || []).filter((a) => a.is_low_stock).slice(0, 5);
 
-  root.innerHTML = `
+  $('#view').innerHTML = `
     <div class="page-head">
       <div>
         <h2>ダッシュボード</h2>
-        <p>${dateJP(todayISO())} 現在 ／ 期限切れ ${m.expired_count} 件 ／ 残量合計 ${num(m.total_remaining)}</p>
+        <p>${dateJP(todayISO())} 現在 ／ 期限切れ ${m.expired_count || 0} 件 ／ 残量合計 ${num(m.total_remaining)} ${WEIGHT_UNIT} ／ 防除記録 ${m.spray_count || 0} 件</p>
       </div>
+      <div class="spacer"></div>
+      <a class="btn" href="#/ledger">使用台帳を見る</a>
+      <a class="btn btn-primary" href="#/spray/new">防除記録を作成</a>
     </div>
 
-    <div class="signal-strip">
-      ${signals.map(([label, value, unit, foot, href, tone]) => `
-        <a class="signal" href="${href}" data-tone="${tone}">
-          <i></i>
-          <b>${num(value, 0)}<small>${unit}</small></b>
-          <span>${esc(label)}</span>
-          ${foot ? `<div style="font-size:10px;color:var(--ink-3)">${esc(foot)}</div>` : ''}
+    <section class="kpis">
+      ${kpis.map(([label, value, unit, href, tone]) => `
+        <a class="kpi" data-tone="${tone}" href="${href}">
+          <span>${label}</span>
+          <b>${Number(value) || 0}<em>${unit}</em></b>
         </a>`).join('')}
+    </section>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head">
+          <h3>最近の防除記録</h3>
+          <a href="#/spray">すべて見る</a>
+        </div>
+        ${sprays.length ? `
+          <ul class="feed">
+            ${sprays.map((s) => `
+              <li>
+                <a href="#/spray" data-open-spray="${esc(s.id)}">
+                  <span class="feed-date">${dateJP(s.spray_date)}</span>
+                  <span class="feed-main">
+                    <strong>${esc(s.field_name) || '—'}${s.house_name ? ` ${esc(s.house_name)}` : ''}</strong>
+                    <em>${esc(s.product_names || '—')}</em>
+                  </span>
+                  <span class="feed-meta">${num(s.total_spray_volume_l, 1)} L</span>
+                </a>
+              </li>`).join('')}
+          </ul>` : '<div class="empty">まだ防除記録がありません。<a href="#/spray/new">防除記録を作成する</a></div>'}
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h3>期限が近いロット</h3>
+          <a href="#/inventory?level=d180">一覧</a>
+        </div>
+        ${near.length ? `
+          <table class="data compact">
+            <thead><tr><th>品名</th><th>有効期限</th><th>残り</th></tr></thead>
+            <tbody>
+              ${near.map((a) => `
+                <tr class="is-click" data-open-lot="${esc(a.id)}">
+                  <td>${esc(a.product_name)}<span class="sub-mono">${esc(a.lot_id)}</span></td>
+                  <td class="mono">${dateJP(a.expiry_date)}</td>
+                  <td><span class="dot" data-level="${a.alert_level}"></span>${daysCell(a.days_left)}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>` : '<div class="empty">180日以内に期限を迎えるロットはありません。</div>'}
+      </section>
     </div>
 
     <div class="grid-2">
-      <div style="display:grid;gap:18px">
-        <section class="panel">
-          <div class="panel-head">
-            <h3>有効期限の地平線</h3>
-            <span class="hint">今日 → 180日先</span>
-          </div>
-          <div class="panel-body">
-            ${horizon(alerts)}
-          </div>
-        </section>
+      <section class="card">
+        <div class="card-head">
+          <h3>在庫が少ないロット</h3>
+          <a href="#/inventory?level=low">一覧</a>
+        </div>
+        ${low.length ? `
+          <table class="data compact">
+            <thead><tr><th>品名</th><th>現在在庫</th><th>初期重量</th></tr></thead>
+            <tbody>
+              ${low.map((a) => `
+                <tr class="is-click" data-open-lot="${esc(a.id)}">
+                  <td>${esc(a.product_name)}<span class="sub-mono">${esc(a.lot_id)}</span></td>
+                  <td class="num">${num(a.current_weight)}</td>
+                  <td class="num muted">${num(a.initial_weight)}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>` : '<div class="empty">在庫不足のロットはありません。</div>'}
+      </section>
 
-        <section class="panel">
-          <div class="panel-head">
-            <h3>期限が近いロット</h3>
-            <span class="hint">${expiring.length} 件</span>
-          </div>
-          ${expiring.length ? tableInventory(expiring, false, true) : '<div class="empty"><strong>該当なし</strong>180日以内に期限を迎えるロットはありません。</div>'}
-        </section>
-      </div>
-
-      <div style="display:grid;gap:18px">
-        <section class="panel">
-          <div class="panel-head">
-            <h3>最近の使用</h3>
-            <span class="hint">直近6件</span>
-          </div>
-          ${recent.length ? `<ul class="recent">${recent.map((u) => `
-            <li>
-              <div class="r-date">${dateJP(u.usage_date)}</div>
-              <div class="r-main"><strong>${esc(u.product_name)}</strong><span class="mono">${esc(u.lot_id)}</span></div>
-              <div class="r-sub">${esc(u.worker)} ／ 使用 ${num(u.used_weight)} ／ 残 ${num(u.stock_weight)}</div>
-            </li>`).join('')}</ul>`
-            : '<div class="empty"><strong>まだ記録がありません</strong>使用履歴を登録すると、ここに表示されます。</div>'}
-        </section>
-
-        <section class="panel">
-          <div class="panel-head">
-            <h3>在庫が少ないロット</h3>
-            <span class="hint">${low.length} 件</span>
-          </div>
-          ${low.length ? `<ul class="recent">${low.map((l) => `
-            <li>
-              <div class="r-main"><strong>${esc(l.product_name)}</strong><span class="mono">${esc(l.lot_id)}</span></div>
-              <div class="r-sub">残 ${num(l.current_weight)} / 入荷 ${num(l.initial_weight)} ／ ${esc(l.storage_location || '保管場所未設定')}</div>
-            </li>`).join('')}</ul>`
-            : '<div class="empty"><strong>在庫不足はありません</strong>すべて初期重量の20%を超えています。</div>'}
-        </section>
-      </div>
+      <section class="card">
+        <div class="card-head"><h3>最近の使用</h3><a href="#/usage">一覧</a></div>
+        ${recent.length ? `
+          <ul class="feed">
+            ${recent.map((u) => `
+              <li>
+                <a href="#/usage?product=${encodeURIComponent(u.product_name)}">
+                  <span class="feed-date">${dateJP(u.usage_date)}</span>
+                  <span class="feed-main"><strong>${esc(u.product_name)}</strong><em>${esc(u.field_name || '—')} ／ ${esc(u.worker || '—')}</em></span>
+                  <span class="feed-meta">${num(u.used_weight)}</span>
+                </a>
+              </li>`).join('')}
+          </ul>` : '<div class="empty">まだ使用履歴がありません。</div>'}
+      </section>
     </div>
 
-    <section class="panel" style="margin-top:18px">
-      <div class="panel-head"><h3>期限の色分け</h3><span class="hint">一覧・アラート共通</span></div>
-      <div class="panel-body legend">
-        <span><i style="background:var(--green)"></i>緑：180日以上</span>
-        <span><i style="background:var(--yellow)"></i>黄：180日未満</span>
-        <span><i style="background:var(--orange)"></i>橙：90日未満</span>
-        <span><i style="background:var(--red)"></i>赤：30日未満・期限切れ</span>
+    <section class="card legend-card">
+      <div class="card-head"><h3>期限の色分け</h3><span class="hint">一覧・アラート共通</span></div>
+      <div class="legend">
+        <span><i data-level="green"></i>緑：180日以上</span>
+        <span><i data-level="yellow"></i>黄：180日未満</span>
+        <span><i data-level="orange"></i>橙：90日未満</span>
+        <span><i data-level="red"></i>赤：30日未満・期限切れ</span>
       </div>
     </section>
   `;
-
-  $$('.horizon-dot', root).forEach((dot) => {
-    dot.addEventListener('click', () => openLot(dot.dataset.id));
-  });
-  $$('[data-open-lot]', root).forEach((el) => {
-    el.addEventListener('click', () => openLot(el.dataset.openLot));
-  });
-}
-
-function horizon(alerts) {
-  const pos = (days) => ((Math.max(-20, Math.min(200, days)) + 20) / 220) * 100;
-  const ticks = [[0, '今日'], [30, '30'], [90, '90'], [180, '180']];
-  const dots = alerts.map((a) => `
-    <button class="horizon-dot" data-level="${levelOf(a.days_left)}" data-id="${esc(a.id)}"
-      style="left:${pos(a.days_left).toFixed(2)}%"
-      title="${esc(a.product_name)} ${esc(a.lot_id)} ／ ${a.days_left < 0 ? `${Math.abs(a.days_left)}日超過` : `あと${a.days_left}日`}"></button>`).join('');
-  return `
-    <div class="horizon">
-      <div class="horizon-track"></div>
-      ${ticks.map(([d, label]) => `
-        <span class="horizon-tick" style="left:${pos(d).toFixed(2)}%"><span>${label}</span></span>`).join('')}
-      ${dots}
-    </div>
-    <div class="legend">
-      <span><i style="background:var(--green)"></i>180日以上 ${alerts.filter((a) => levelOf(a.days_left) === 'green').length}</span>
-      <span><i style="background:var(--yellow)"></i>180日未満 ${alerts.filter((a) => levelOf(a.days_left) === 'yellow').length}</span>
-      <span><i style="background:var(--orange)"></i>90日未満 ${alerts.filter((a) => levelOf(a.days_left) === 'orange').length}</span>
-      <span><i style="background:var(--red)"></i>30日未満 ${alerts.filter((a) => levelOf(a.days_left) === 'red').length}</span>
-      <span style="color:var(--ink-3)">点を押すとロットの詳細が開きます</span>
-    </div>`;
-}
-
-/* ---------------------------------------------------------------- 一覧テーブル */
-function tableInventory(items, clickable = true, compact = false) {
-  return `<div class="table-wrap"><table class="data"${compact ? ' style="min-width:0"' : ''}>
-    <thead><tr>
-      <th class="lvl">品名</th><th>ロットID</th>${compact ? '' : '<th>保管場所</th>'}
-      <th>有効期限</th><th>残日数</th><th style="text-align:right">現在在庫量</th><th>状態</th>
-    </tr></thead>
-    <tbody>${items.map((l) => `
-      <tr class="${clickable ? 'is-click' : ''}" data-level="${levelOf(l.days_left)}" ${clickable ? `data-open-lot="${esc(l.id)}"` : ''}>
-        <td class="lvl strong" data-label="品名">${esc(l.product_name)}</td>
-        <td class="mono" data-label="ロットID">${esc(l.lot_id)}</td>
-        ${compact ? '' : `<td class="muted" data-label="保管場所">${esc(l.storage_location || '—')}</td>`}
-        <td class="mono" data-label="有効期限">${dateJP(l.expiry_date)}</td>
-        <td data-label="残日数">${daysCell(l.days_left)}</td>
-        <td class="num" data-label="現在在庫量">${num(l.current_weight)}<span class="muted"> / ${num(l.initial_weight)}</span></td>
-        <td data-label="状態">${statusChip(l.status)}${l.is_low_stock && l.status !== '使用済' && l.status !== '廃棄' ? ' <span class="chip" data-flag="low">在庫少</span>' : ''}</td>
-      </tr>`).join('')}</tbody>
-  </table></div>`;
 }
 
 /* ---------------------------------------------------------------- 農薬一覧 */
@@ -391,148 +346,118 @@ async function viewInventory(root, params, id) {
   };
   const items = await db.fetchInventory(filters);
   if (id !== state.renderId) return;
-  state.cache.inventory = items;
 
   root.innerHTML = `
     <div class="page-head">
       <div>
         <h2>農薬一覧</h2>
-        <p>1本・1袋＝1ロットとして管理しています。行を押すと詳細と使用履歴が開きます。</p>
+        <p>${items.length} 件 ／ 在庫量は入荷重量から使用量の累計を引いて自動計算しています。</p>
       </div>
       <div class="spacer"></div>
       <button class="btn" type="button" data-action="import">Excel取込</button>
       <a class="btn btn-primary" href="#/register">農薬を登録</a>
     </div>
 
-    <form class="filters" id="invFilters">
-      <label class="field grow"><span>品名</span>
-        <input type="search" name="product" value="${esc(filters.product)}" placeholder="例：ダコニール">
-      </label>
-      <label class="field"><span>ロットID</span>
-        <input type="search" name="lot" value="${esc(filters.lot)}" placeholder="例：20261129">
-      </label>
-      <label class="field"><span>保管場所</span>
-        <input type="search" name="location" value="${esc(filters.location)}" placeholder="例：第1倉庫">
-      </label>
+    <form class="card filter-bar" id="invFilter">
+      <label class="field"><span>品名</span><input name="product" value="${esc(filters.product)}" placeholder="ダコニール"></label>
+      <label class="field"><span>ロットID</span><input name="lot" value="${esc(filters.lot)}" placeholder="20261128"></label>
+      <label class="field"><span>保管場所</span><input name="location" value="${esc(filters.location)}" placeholder="第1倉庫"></label>
       <label class="field"><span>状態</span>
         <select name="status">
           <option value="">すべて</option>
-          ${STATUSES.map((s) => `<option value="${s}"${s === filters.status ? ' selected' : ''}>${s}</option>`).join('')}
+          ${STATUSES.map((s) => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${s}</option>`).join('')}
         </select>
       </label>
       <label class="field"><span>有効期限</span>
         <select name="level">
           <option value="">すべて</option>
-          <option value="d30"${filters.level === 'd30' ? ' selected' : ''}>30日以内</option>
-          <option value="d90"${filters.level === 'd90' ? ' selected' : ''}>90日以内</option>
-          <option value="d180"${filters.level === 'd180' ? ' selected' : ''}>180日以内</option>
-          <option value="expired"${filters.level === 'expired' ? ' selected' : ''}>期限切れ</option>
-          <option value="low"${filters.level === 'low' ? ' selected' : ''}>在庫不足</option>
+          <option value="d30" ${filters.level === 'd30' ? 'selected' : ''}>30日以内</option>
+          <option value="d90" ${filters.level === 'd90' ? 'selected' : ''}>90日以内</option>
+          <option value="d180" ${filters.level === 'd180' ? 'selected' : ''}>180日以内</option>
+          <option value="expired" ${filters.level === 'expired' ? 'selected' : ''}>期限切れ</option>
+          <option value="low" ${filters.level === 'low' ? 'selected' : ''}>在庫不足</option>
         </select>
       </label>
-      <div class="actions">
-        <button class="btn btn-sm btn-primary" type="submit">検索</button>
+      <div class="filter-actions">
+        <button class="btn btn-sm btn-primary" type="submit">絞り込む</button>
         <a class="btn btn-sm btn-ghost" href="#/inventory">解除</a>
       </div>
     </form>
 
-    <p class="count-line">${items.length} 件</p>
-    ${items.length ? tableInventory(items) : '<div class="card empty"><strong>該当するロットがありません</strong>検索条件を変えるか、農薬を登録してください。</div>'}
+    <div class="card table-card">
+      ${items.length ? `
+        <table class="data">
+          <thead>
+            <tr><th>品名</th><th>ロットID</th><th>保管場所</th><th>有効期限</th><th class="ta-r">現在在庫量</th><th>状態</th></tr>
+          </thead>
+          <tbody>
+            ${items.map((row) => `
+              <tr class="is-click" data-open-lot="${esc(row.id)}">
+                <td data-label="品名"><strong>${esc(row.product_name)}</strong>${row.is_low_stock ? '<span class="chip" data-flag="low">在庫不足</span>' : ''}<span class="sub-mono">${esc(row.ingredient || '')}</span></td>
+                <td data-label="ロットID" class="mono">${esc(row.lot_id)}</td>
+                <td data-label="保管場所">${esc(row.storage_location) || '—'}</td>
+                <td data-label="有効期限" class="mono"><span class="dot" data-level="${row.alert_level}"></span>${dateJP(row.expiry_date)}<span class="sub-mono">${daysCell(row.days_left)}</span></td>
+                <td data-label="現在在庫量" class="num">${num(row.current_weight)}<span class="muted"> / ${num(row.initial_weight)}</span></td>
+                <td data-label="状態">${statusChip(row.status)}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>` : '<div class="empty">条件に合う農薬がありません。<a href="#/register">農薬を登録する</a></div>'}
+    </div>
   `;
 
-  $('#invFilters', root).addEventListener('submit', (event) => {
+  $('#invFilter', root).addEventListener('submit', (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const query = new URLSearchParams();
+    const qs = new URLSearchParams();
     ['product', 'lot', 'location', 'status', 'level'].forEach((key) => {
       const value = form[key].value.trim();
-      if (value) query.set(key, value);
+      if (value) qs.set(key, value);
     });
-    const qs = query.toString();
-    location.hash = `#/inventory${qs ? `?${qs}` : ''}`;
-  });
-
-  $$('[data-open-lot]', root).forEach((el) => {
-    el.addEventListener('click', () => openLot(el.dataset.openLot));
+    location.hash = `#/inventory${qs.toString() ? `?${qs}` : ''}`;
   });
 }
 
-/* ---------------------------------------------------------------- ロット詳細 */
 async function openLot(lotId) {
-  try {
-    const { lot, usages } = await db.fetchLot(lotId);
-    const canDiscard = lot.status !== '廃棄';
-    openModal(`ロット ${lot.lot_id}`, `
-      <div class="lot-preview">
-        <span class="mono">${esc(lot.lot_id)}</span>
-        <strong>${esc(lot.product_name)}</strong>
-        ${statusChip(lot.status)}
-        ${lot.is_low_stock && lot.status !== '使用済' ? '<span class="chip" data-flag="low">在庫少</span>' : ''}
-        <span class="spacer"></span>
-        ${daysCell(lot.days_left)}
-      </div>
+  const { lot, usages } = await db.fetchLot(lotId);
+  openModal(`ロット ${lot.lot_id}`, `
+    <div class="lot-preview">
+      <span class="mono">${esc(lot.lot_id)}</span>
+      <strong>${esc(lot.product_name)}</strong>
+      ${statusChip(lot.status)}
+      <span class="spacer"></span>
+      <span class="muted">${esc(lot.storage_location || '—')}</span>
+    </div>
 
-      <dl class="detail">
-        <div><dt>品名</dt><dd>${esc(lot.product_name)}</dd></div>
-        <div><dt>成分／濃度</dt><dd>${esc(lot.ingredient || '—')}</dd></div>
-        <div><dt>保管場所</dt><dd>${esc(lot.storage_location || '—')}</dd></div>
-        <div><dt>保管容器</dt><dd>${esc(lot.container_type || '—')}</dd></div>
-        <div><dt>入荷年月日（枝番）</dt><dd class="mono">${dateJP(lot.arrival_date)}（${String(lot.arrival_seq).padStart(3, '0')}）</dd></div>
-        <div><dt>有効期限</dt><dd class="mono">${dateJP(lot.expiry_date)}</dd></div>
-        <div><dt>入荷重量 → 現在重量</dt><dd class="mono">${num(lot.initial_weight)} → ${num(lot.current_weight)}</dd></div>
-        <div><dt>登録 / 更新</dt><dd class="mono" style="font-size:11.5px">${esc(String(lot.created_at).slice(0, 16).replace('T', ' '))} / ${esc(String(lot.updated_at).slice(0, 16).replace('T', ' '))}</dd></div>
-      </dl>
+    <div class="kv-grid">
+      <div><span>成分／濃度</span><b>${esc(lot.ingredient) || '—'}</b></div>
+      <div><span>保管容器</span><b>${esc(lot.container_type) || '—'}</b></div>
+      <div><span>入荷年月日</span><b>${dateJP(lot.arrival_date)}</b></div>
+      <div><span>有効期限</span><b>${dateJP(lot.expiry_date)}（${daysCell(lot.days_left)}）</b></div>
+      <div><span>入荷重量</span><b>${num(lot.initial_weight)} ${WEIGHT_UNIT}</b></div>
+      <div><span>現在在庫量</span><b>${num(lot.current_weight)} ${WEIGHT_UNIT}</b></div>
+    </div>
 
-      <h3 style="font-size:13px;margin:18px 0 8px">この容器の使用履歴（${usages.length} 件）</h3>
-      ${usages.length ? `<div class="table-wrap"><table class="data" style="min-width:0">
-        <thead><tr><th>使用年月日</th><th>作業者</th><th style="text-align:right">使用量</th><th style="text-align:right">在庫量</th><th>確認者</th><th>備考</th></tr></thead>
-        <tbody>${usages.map((u) => `<tr>
-          <td class="mono" data-label="使用年月日">${dateJP(u.usage_date)}</td>
-          <td data-label="作業者">${esc(u.worker)}</td>
-          <td class="num" data-label="使用量">${num(u.used_weight)}</td>
-          <td class="num" data-label="在庫量">${num(u.stock_weight)}</td>
-          <td data-label="確認者">${esc(u.checker || '—')}</td>
-          <td class="muted" data-label="備考">${esc(u.remarks || '—')}</td>
-        </tr>`).join('')}</tbody></table></div>`
-        : '<div class="empty" style="padding:22px"><strong>使用履歴はまだありません</strong>この容器を使ったら「使用履歴入力」から記録してください。</div>'}
+    <h4 class="modal-sub">使用履歴（${usages.length}件）</h4>
+    ${usages.length ? `
+      <table class="data compact">
+        <thead><tr><th>使用日</th><th>散布場所</th><th>作業者</th><th class="ta-r">使用量</th><th class="ta-r">使用後</th></tr></thead>
+        <tbody>
+          ${usages.map((u) => `
+            <tr>
+              <td class="mono">${dateJP(u.usage_date)}</td>
+              <td>${esc(u.field_name || '—')}</td>
+              <td>${esc(u.worker || '—')}</td>
+              <td class="num">${num(u.used_weight)}</td>
+              <td class="num muted">${num(u.stock_after)}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>` : '<div class="empty">使用履歴はありません。</div>'}
 
-      <div class="form-actions">
-        <a class="btn btn-primary" href="#/usage/new?lot=${encodeURIComponent(lot.id)}" id="useThisLot">この容器を使う</a>
-        <a class="btn" href="#/usage?product=${encodeURIComponent(lot.product_name)}" id="historyLink">使用履歴を見る</a>
-        <span class="spacer"></span>
-        ${canDiscard ? '<button class="btn btn-danger" id="discardLot" type="button">廃棄にする</button>' : '<button class="btn" id="restoreLot" type="button">使用中に戻す</button>'}
-      </div>
-    `);
-
-    $('#useThisLot').addEventListener('click', closeModal);
-    $('#historyLink').addEventListener('click', closeModal);
-
-    const discard = $('#discardLot');
-    if (discard) {
-      discard.addEventListener('click', async () => {
-        if (!window.confirm(`${lot.lot_id}（${lot.product_name}）を「廃棄」にします。よろしいですか？`)) return;
-        try {
-          await db.setLotStatus(lot.id, '廃棄');
-          closeModal();
-          toast('廃棄にしました。');
-          route();
-        } catch (err) { toast(err.message, 'error'); }
-      });
-    }
-    const restore = $('#restoreLot');
-    if (restore) {
-      restore.addEventListener('click', async () => {
-        try {
-          await db.setLotStatus(lot.id, '使用中');
-          closeModal();
-          toast('使用中に戻しました。');
-          route();
-        } catch (err) { toast(err.message, 'error'); }
-      });
-    }
-  } catch (err) {
-    toast(err.message, 'error');
-  }
+    <div class="form-actions">
+      <a class="btn btn-primary" href="#/spray/new?lot=${encodeURIComponent(lot.id)}">この容器で防除記録を作成</a>
+      <button class="btn" type="button" data-action="retire-lot" data-id="${esc(lot.id)}">廃棄にする</button>
+    </div>
+  `, { wide: true });
 }
 
 /* ---------------------------------------------------------------- 農薬登録 */
@@ -541,7 +466,7 @@ async function viewRegister(root, params, id) {
     <div class="page-head">
       <div>
         <h2>農薬登録</h2>
-        <p>入荷した容器ごとに1件登録します。ロットIDは入荷年月日から自動で採番されます。既存のExcelがあればまとめて取り込めます。</p>
+        <p>入荷した容器ごとに1件登録します。ロットIDは入荷年月日から自動で採番されます（例：${todayISO().replace(/-/g, '')}-001）。</p>
       </div>
       <div class="spacer"></div>
       <button class="btn" type="button" data-action="import">Excel取込</button>
@@ -554,7 +479,8 @@ async function viewRegister(root, params, id) {
 
         <div class="form-grid">
           <label class="field span-2"><span>品名<span class="req">必須</span></span>
-            <input name="product_name" required maxlength="120" placeholder="例：ダコニール1000">
+            <input name="product_name" required maxlength="120" placeholder="例：ダコニール1000" list="productList">
+            <datalist id="productList"></datalist>
           </label>
           <label class="field span-2"><span>成分／濃度</span>
             <input name="ingredient" maxlength="120" placeholder="例：TPN（ジクロフルアニド）40%">
@@ -575,7 +501,7 @@ async function viewRegister(root, params, id) {
           </label>
           <label class="field"><span>入荷重量<span class="req">必須</span></span>
             <input type="number" name="initial_weight" required min="0.001" step="0.001" placeholder="例：1.000">
-            <span class="help">kg / L は拠点で統一してください。この値が現在在庫量の初期値になります。</span>
+            <span class="help">${WEIGHT_UNIT}。この値が現在在庫量の初期値になります。</span>
           </label>
           <label class="field"><span>枝番</span>
             <input name="arrival_seq" readonly value="自動採番">
@@ -590,6 +516,11 @@ async function viewRegister(root, params, id) {
       </form>
     </div>
   `;
+
+  try {
+    const dilutions = await db.fetchDilutions();
+    $('#productList', root).innerHTML = dilutions.map((d) => `<option value="${esc(d.product_name)}">`).join('');
+  } catch (_) { /* datalist は補助なので失敗しても無視 */ }
 
   $('#registerForm', root).addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -635,101 +566,538 @@ async function viewRegister(root, params, id) {
   });
 }
 
-/* ---------------------------------------------------------------- 使用履歴入力 */
-async function viewUsageNew(root, params, id) {
-  const lots = await db.fetchLotsForUsage();
+/* ---------------------------------------------------------------- 防除記録一覧 */
+async function viewSpray(root, params, id) {
+  const filters = { from: params.from || '', to: params.to || '', worker: params.worker || '', field: params.field || '' };
+  const records = await db.fetchSprayRecords(filters);
   if (id !== state.renderId) return;
-  state.cache.lots = lots;
 
   root.innerHTML = `
     <div class="page-head">
       <div>
-        <h2>使用履歴入力</h2>
-        <p>作業前後の重量を入れると使用量が自動計算され、在庫がその場で更新されます。</p>
+        <h2>防除記録</h2>
+        <p>${records.length} 件 ／ 保存すると使用履歴と在庫が自動で更新されます。</p>
       </div>
       <div class="spacer"></div>
-      <a class="btn" href="#/usage">使用履歴一覧</a>
+      <a class="btn" href="#/ledger">使用台帳</a>
+      <a class="btn btn-primary" href="#/spray/new">防除記録を作成</a>
     </div>
 
-    ${lots.length ? '' : '<div class="card empty"><strong>選択できるロットがありません</strong>先に農薬を登録してください。</div>'}
+    <form class="card filter-bar" id="sprayFilter">
+      <label class="field"><span>期間（開始）</span><input type="date" name="from" value="${esc(filters.from)}"></label>
+      <label class="field"><span>期間（終了）</span><input type="date" name="to" value="${esc(filters.to)}"></label>
+      <label class="field"><span>作業者</span><input name="worker" value="${esc(filters.worker)}" placeholder="佐藤"></label>
+      <label class="field"><span>散布場所</span><input name="field" value="${esc(filters.field)}" placeholder="第1ほ場"></label>
+      <div class="filter-actions">
+        <button class="btn btn-sm btn-primary" type="submit">絞り込む</button>
+        <a class="btn btn-sm btn-ghost" href="#/spray">解除</a>
+      </div>
+    </form>
+
+    <div class="card table-card">
+      ${records.length ? `
+        <table class="data">
+          <thead><tr><th>記録番号</th><th>散布日</th><th>散布場所</th><th>作業者 / 確認者</th><th>使用薬剤</th><th class="ta-r">散布液量</th></tr></thead>
+          <tbody>
+            ${records.map((r) => `
+              <tr class="is-click" data-open-spray="${esc(r.id)}">
+                <td data-label="記録番号" class="mono">${esc(r.record_no)}</td>
+                <td data-label="散布日" class="mono">${dateJP(r.spray_date)}</td>
+                <td data-label="散布場所">${esc(r.field_name) || '—'}${r.house_name ? `<span class="sub-mono">${esc(r.house_name)}</span>` : ''}</td>
+                <td data-label="作業者/確認者">${esc(r.worker) || '—'}<span class="sub-mono">確認 ${esc(r.checker) || '—'}</span></td>
+                <td data-label="使用薬剤">${esc(r.product_names || '—')}<span class="sub-mono">${r.detail_count} 薬剤</span></td>
+                <td data-label="散布液量" class="num">${num(r.total_spray_volume_l, 1)} L</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>` : '<div class="empty">防除記録がありません。<a href="#/spray/new">1件目を作成する</a></div>'}
+    </div>
+  `;
+
+  $('#sprayFilter', root).addEventListener('submit', (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const qs = new URLSearchParams();
+    ['from', 'to', 'worker', 'field'].forEach((key) => {
+      const value = form[key].value.trim();
+      if (value) qs.set(key, value);
+    });
+    location.hash = `#/spray${qs.toString() ? `?${qs}` : ''}`;
+  });
+}
+
+/* ---------------------------------------------------------------- 防除記録の作成・編集 */
+async function viewSprayForm(root, params, id) {
+  const [lots, dilutions] = await Promise.all([db.fetchLotsForUsage(), db.fetchDilutions()]);
+  let editing = null;
+  if (params.id) editing = await db.fetchSprayRecord(params.id);
+  if (id !== state.renderId) return;
+
+  const available = lots.filter((l) => Number(l.current_weight) > 0);
+  const stockOf = (lotId) => Number(available.find((l) => l.id === lotId)?.current_weight || 0);
+  const dilutionOf = (name) => dilutions.find((d) => d.product_name === name) || null;
+
+  const detailRows = editing ? editing.details.map((d) => ({
+    pesticide_id: d.pesticide_id,
+    standard_dilution: d.standard_dilution,
+    actual_dilution: d.actual_dilution,
+    usage_count: d.usage_count,
+    chemical_type: d.chemical_type,
+  })) : [];
+  while (detailRows.length < MAX_SPRAY_ITEMS) {
+    detailRows.push({ pesticide_id: params.lot && detailRows.length === 0 ? params.lot : '', standard_dilution: '', actual_dilution: '', usage_count: 1, chemical_type: '' });
+  }
+
+  const rowHtml = (row, index) => `
+    <tr class="drug-row" data-index="${index + 1}">
+      <td class="drug-no">${index + 1}</td>
+      <td>
+        <select class="drug-select" name="pesticide_${index + 1}">
+          <option value="">— 選択 —</option>
+          ${available.map((l) => `<option value="${esc(l.id)}" ${row.pesticide_id === l.id ? 'selected' : ''}
+            data-product="${esc(l.product_name)}" data-lot="${esc(l.lot_id)}"
+            data-stock="${l.current_weight}" data-dil="${dilutionOf(l.product_name)?.standard_dilution_min || ''}"
+            data-type="${esc(dilutionOf(l.product_name)?.chemical_type || '')}"
+            data-range="${dilutionOf(l.product_name)?.standard_dilution_min ? `${dilutionOf(l.product_name).standard_dilution_min}〜${dilutionOf(l.product_name).standard_dilution_max}` : ''}"
+          >${esc(l.product_name)}（${esc(l.lot_id)}／残 ${num(l.current_weight)}）</option>`).join('')}
+        </select>
+      </td>
+      <td><input type="number" class="drug-std" name="standard_${index + 1}" min="0" step="any" placeholder="600〜1000" value="${row.standard_dilution ?? ''}"></td>
+      <td><input type="number" class="drug-act" name="actual_${index + 1}" min="1" step="any" placeholder="例：1000" value="${row.actual_dilution ?? ''}"></td>
+      <td><input type="number" class="drug-count" name="count_${index + 1}" min="1" max="99" step="1" value="${row.usage_count || 1}"></td>
+      <td>
+        <select class="drug-type" name="type_${index + 1}">
+          <option value="">—</option>
+          ${CHEMICAL_TYPES.map((t) => `<option value="${t}" ${row.chemical_type === t ? 'selected' : ''}>${t}</option>`).join('')}
+        </select>
+      </td>
+      <td class="num dose-cell" data-dose>—</td>
+    </tr>`;
+
+  root.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h2>${editing ? `防除記録の修正：${esc(editing.record.record_no)}` : '防除記録の作成'}</h2>
+        <p>防除用薬剤希釈倍率計算記録書と同じ項目です。保存すると使用履歴・在庫・監査ログが自動更新されます。</p>
+      </div>
+      <div class="spacer"></div>
+      <a class="btn btn-ghost" href="#/spray">一覧に戻る</a>
+    </div>
+
+    <form class="card form-card" id="sprayForm" novalidate>
+      <p class="form-error" id="sprayError" hidden></p>
+      <div class="form-ok" id="sprayResult" hidden></div>
+
+      <div class="form-grid">
+        <label class="field"><span>散布日<span class="req">必須</span></span>
+          <input type="date" name="spray_date" required value="${editing ? editing.record.spray_date : todayISO()}" max="${todayISO()}">
+        </label>
+        <label class="field"><span>散布場所<span class="req">必須</span></span>
+          <input name="field_name" required maxlength="80" value="${esc(editing?.record.field_name || '')}" placeholder="例：第1ほ場">
+        </label>
+        <label class="field"><span>ハウス名</span>
+          <input name="house_name" maxlength="80" value="${esc(editing?.record.house_name || '')}" placeholder="例：ハウスA">
+        </label>
+        <label class="field"><span>散布液総量（L）<span class="req">必須</span></span>
+          <input type="number" name="total_spray_volume_l" required min="0.01" step="any" value="${editing ? editing.record.total_spray_volume_l : ''}" placeholder="例：300">
+          <span class="help">投入薬量 = 散布液総量 ÷ 実使用倍率 で計算します。</span>
+        </label>
+        <label class="field"><span>作業者<span class="req">必須</span></span>
+          <input name="worker" required maxlength="60" value="${esc(editing?.record.worker || '')}" placeholder="例：佐藤 健一">
+        </label>
+        <label class="field"><span>確認者</span>
+          <input name="checker" maxlength="60" value="${esc(editing?.record.checker || '')}" placeholder="例：鈴木 美咲">
+        </label>
+      </div>
+
+      <h3 class="form-section">使用薬剤（最大${MAX_SPRAY_ITEMS}種類）</h3>
+      <div class="table-wrap">
+        <table class="data spray-table">
+          <thead>
+            <tr><th>#</th><th>使用薬剤（ロット）</th><th>指定倍率</th><th>実使用倍率</th><th>使用回数</th><th>薬剤種類</th><th class="ta-r">投入薬量</th></tr>
+          </thead>
+          <tbody id="drugBody">
+            ${detailRows.map((row, index) => rowHtml(row, index)).join('')}
+          </tbody>
+        </table>
+      </div>
+      <p class="hint">2行目以降は任意です。空欄の行は登録されません。投入薬量は mL（g）と重量単位の両方で表示します。</p>
+
+      <label class="field" style="margin-top:14px"><span>備考</span>
+        <input name="remarks" maxlength="200" value="${esc(editing?.record.remarks || '')}" placeholder="例：うどんこ病予防">
+      </label>
+
+      <div class="form-actions">
+        <button class="btn btn-primary" type="submit">${editing ? '変更を保存する' : '記録して在庫を更新する'}</button>
+        <a class="btn btn-ghost" href="#/spray">キャンセル</a>
+      </div>
+      <p class="hint" style="margin-top:10px">保存時に ①投入薬量の計算 → ②使用履歴の生成 → ③在庫の減算 → ④監査ログの記録 を1つの処理として実行します。</p>
+    </form>
+  `;
+
+  const form = $('#sprayForm', root);
+  const recalc = () => {
+    const total = Number(form.total_spray_volume_l.value);
+    $$('.drug-row', root).forEach((tr) => {
+      const act = Number($('.drug-act', tr).value);
+      const cell = $('[data-dose]', tr);
+      if (!total || !act) { cell.textContent = '—'; return; }
+      const used = total / act;
+      cell.innerHTML = `${num(used * DOSE_FACTOR, 1)} <span class="muted">mL/g</span><span class="sub-mono">${num(used)} ${WEIGHT_UNIT}</span>`;
+    });
+  };
+
+  $$('.drug-select', root).forEach((select) => {
+    select.addEventListener('change', () => {
+      const option = select.selectedOptions[0];
+      const tr = select.closest('tr');
+      if (option && option.value) {
+        const range = option.dataset.range;
+        if (!$('.drug-std', tr).value && option.dataset.dil) $('.drug-std', tr).value = option.dataset.dil;
+        if (!$('.drug-type', tr).value && option.dataset.type) $('.drug-type', tr).value = option.dataset.type;
+        $('.drug-std', tr).placeholder = range || '指定倍率';
+      }
+      recalc();
+    });
+  });
+  form.addEventListener('input', recalc);
+  recalc();
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const errEl = $('#sprayError');
+    const okEl = $('#sprayResult');
+    errEl.hidden = true;
+    okEl.hidden = true;
+
+    const details = [];
+    for (let i = 1; i <= MAX_SPRAY_ITEMS; i += 1) {
+      const pesticideId = form[`pesticide_${i}`].value;
+      if (!pesticideId) continue;
+      const actual = Number(form[`actual_${i}`].value);
+      if (!(actual > 0)) {
+        errEl.textContent = `${i}行目：実使用倍率を入力してください。`;
+        errEl.hidden = false;
+        return;
+      }
+      details.push({
+        pesticide_id: pesticideId,
+        standard_dilution: form[`standard_${i}`].value || null,
+        actual_dilution: actual,
+        usage_count: Number(form[`count_${i}`].value) || 1,
+        chemical_type: form[`type_${i}`].value || '',
+      });
+    }
+
+    if (!details.length) { errEl.textContent = '使用薬剤を1つ以上選択してください。'; errEl.hidden = false; return; }
+    if (!form.field_name.value.trim()) { errEl.textContent = '散布場所を入力してください。'; errEl.hidden = false; return; }
+    if (!form.worker.value.trim()) { errEl.textContent = '作業者を入力してください。'; errEl.hidden = false; return; }
+    const total = Number(form.total_spray_volume_l.value);
+    if (!(total > 0)) { errEl.textContent = '散布液総量を入力してください。'; errEl.hidden = false; return; }
+
+    const over = details.find((d) => {
+      const stock = stockOf(d.pesticide_id) + (editing ? Number(editing.details.find((x) => x.pesticide_id === d.pesticide_id)?.used_weight || 0) : 0);
+      return total / d.actual_dilution > stock + 0.0005;
+    });
+    if (over) {
+      errEl.textContent = '投入薬量が現在の在庫量を超えています。在庫量か実使用倍率を確認してください。';
+      errEl.hidden = false;
+      return;
+    }
+
+    const header = {
+      id: editing ? editing.record.id : null,
+      spray_date: form.spray_date.value,
+      field_name: form.field_name.value.trim(),
+      house_name: form.house_name.value.trim(),
+      worker: form.worker.value.trim(),
+      checker: form.checker.value.trim(),
+      total_spray_volume_l: total,
+      remarks: form.remarks.value.trim(),
+    };
+
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    button.textContent = '保存しています…';
+    try {
+      const result = await db.saveSprayRecord(header, details);
+      toast(`防除記録 ${result.record_no} を保存しました（使用履歴 ${result.usage_count} 件）。`);
+      if (editing) {
+        location.hash = '#/spray';
+      } else {
+        okEl.innerHTML = `記録番号「<strong>${esc(result.record_no)}</strong>」で保存しました。使用履歴 ${result.usage_count} 件を生成し、在庫を更新しました。<a href="#/spray">一覧で確認する</a>`;
+        okEl.hidden = false;
+        button.disabled = false;
+        button.textContent = '記録して在庫を更新する';
+        form.reset();
+        form.spray_date.value = todayISO();
+        $$('.drug-select', root).forEach((s) => { s.value = ''; });
+        $$('.drug-act, .drug-std', root).forEach((i) => { i.value = ''; });
+        $$('[data-dose]', root).forEach((c) => { c.textContent = '—'; });
+      }
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+      button.disabled = false;
+      button.textContent = editing ? '変更を保存する' : '記録して在庫を更新する';
+    }
+  });
+}
+
+/* ---------------------------------------------------------------- 防除記録の詳細（記録書） */
+function sheetHtml(record, details) {
+  const rows = details.map((d) => `
+    <tr>
+      <td>${esc(d.product_name)}</td>
+      <td class="mono">${esc(d.lot_id)}</td>
+      <td class="ta-r">${d.standard_dilution ? num(d.standard_dilution, 0) : '—'}</td>
+      <td class="ta-r">${num(d.actual_dilution, 0)}</td>
+      <td class="ta-r">${d.usage_count}</td>
+      <td>${esc(d.chemical_type) || '—'}</td>
+      <td class="ta-r">${num(d.dose_ml, 1)}</td>
+    </tr>`).join('');
+
+  return `
+    <div class="sheet">
+      <div class="sheet-title">防除用薬剤希釈倍率計算記録書</div>
+      <div class="sheet-meta">
+        <div><span>記録番号</span><b class="mono">${esc(record.record_no)}</b></div>
+        <div><span>散布日</span><b>${dateJP(record.spray_date)}</b></div>
+        <div><span>散布場所</span><b>${esc(record.field_name) || '—'}</b></div>
+        <div><span>ハウス名</span><b>${esc(record.house_name) || '—'}</b></div>
+        <div><span>作業者</span><b>${esc(record.worker) || '—'}</b></div>
+        <div><span>確認者</span><b>${esc(record.checker) || '—'}</b></div>
+        <div><span>散布液総量</span><b>${num(record.total_spray_volume_l, 1)} L</b></div>
+      </div>
+      <table class="sheet-table">
+        <thead>
+          <tr><th>使用薬剤</th><th>ロットID</th><th>指定倍率</th><th>実使用倍率</th><th>使用回数</th><th>薬剤種類</th><th>投入薬量(mL/g)</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <p class="sheet-note">備考：${esc(record.remarks) || '—'}</p>
+      <div class="sheet-sign">
+        <div>作業者 ㊞</div>
+        <div>確認者 ㊞</div>
+      </div>
+    </div>`;
+}
+
+async function openSpray(id) {
+  const { record, details } = await db.fetchSprayRecord(id);
+  openModal(`防除記録 ${record.record_no}`, `
+    ${sheetHtml(record, details)}
+    <div class="form-actions">
+      <button class="btn btn-primary" type="button" data-action="print-sheet" data-id="${esc(record.id)}">PDFとして保存（印刷）</button>
+      <a class="btn" href="#/spray/new?id=${encodeURIComponent(record.id)}" data-close>修正する</a>
+      <button class="btn btn-ghost" type="button" data-action="delete-spray" data-id="${esc(record.id)}" data-no="${esc(record.record_no)}">削除する</button>
+    </div>
+    <p class="hint" style="margin-top:8px">この記録を修正・削除すると、使用履歴の再生成と在庫の再計算が自動で行われます。</p>
+  `, { wide: true });
+}
+
+/* ---------------------------------------------------------------- 使用履歴一覧 */
+async function viewUsage(root, params, id) {
+  const filters = {
+    from: params.from || '', to: params.to || '',
+    product: params.product || '', worker: params.worker || '', field: params.field || '',
+  };
+  const list = await db.fetchUsage(filters);
+  if (id !== state.renderId) return;
+
+  root.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h2>使用履歴一覧</h2>
+        <p>${list.length} 件 ／ 防除記録から自動生成された履歴と、手動で記録した履歴をまとめて表示します。</p>
+      </div>
+      <div class="spacer"></div>
+      <a class="btn" href="#/usage/new">手動で使用を記録</a>
+      <a class="btn btn-primary" href="#/spray/new">防除記録を作成</a>
+    </div>
+
+    <form class="card filter-bar" id="usageFilter">
+      <label class="field"><span>期間（開始）</span><input type="date" name="from" value="${esc(filters.from)}"></label>
+      <label class="field"><span>期間（終了）</span><input type="date" name="to" value="${esc(filters.to)}"></label>
+      <label class="field"><span>薬剤</span><input name="product" value="${esc(filters.product)}" placeholder="ダコニール"></label>
+      <label class="field"><span>作業者</span><input name="worker" value="${esc(filters.worker)}" placeholder="佐藤"></label>
+      <label class="field"><span>散布場所</span><input name="field" value="${esc(filters.field)}" placeholder="第1ほ場"></label>
+      <div class="filter-actions">
+        <button class="btn btn-sm btn-primary" type="submit">絞り込む</button>
+        <a class="btn btn-sm btn-ghost" href="#/usage">解除</a>
+      </div>
+    </form>
+
+    <div class="card table-card">
+      ${list.length ? `
+        <table class="data">
+          <thead>
+            <tr><th>使用年月日</th><th>ロットID</th><th>品名</th><th>散布場所</th><th>作業者 / 確認者</th><th class="ta-r">投入薬量</th><th class="ta-r">在庫量</th></tr>
+          </thead>
+          <tbody>
+            ${list.map((u) => `
+              <tr class="is-click" data-open-usage="${esc(u.id)}">
+                <td data-label="使用年月日" class="mono">${dateJP(u.usage_date)}${u.source === 'spray' ? '<span class="tag">防除</span>' : '<span class="tag tag-manual">手動</span>'}</td>
+                <td data-label="ロットID" class="mono">${esc(u.lot_id)}</td>
+                <td data-label="品名">${esc(u.product_name)}<span class="sub-mono">${esc(u.chemical_type || '')}</span></td>
+                <td data-label="散布場所">${esc(u.field_name) || '—'}</td>
+                <td data-label="作業者">${esc(u.worker) || '—'}<span class="sub-mono">確認 ${esc(u.checker) || '—'}</span></td>
+                <td data-label="投入薬量" class="num">${num(u.used_weight)}${u.actual_dilution ? `<span class="sub-mono">${num(u.actual_dilution, 0)}倍</span>` : ''}</td>
+                <td data-label="在庫量" class="num">${num(u.stock_after)}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>` : '<div class="empty">条件に合う使用履歴がありません。</div>'}
+    </div>
+  `;
+
+  $('#usageFilter', root).addEventListener('submit', (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const qs = new URLSearchParams();
+    ['from', 'to', 'product', 'worker', 'field'].forEach((key) => {
+      const value = form[key].value.trim();
+      if (value) qs.set(key, value);
+    });
+    location.hash = `#/usage${qs.toString() ? `?${qs}` : ''}`;
+  });
+}
+
+async function openUsage(usageId) {
+  const list = await db.fetchUsage({});
+  const usage = list.find((u) => u.id === usageId);
+  if (!usage) { toast('使用履歴が見つかりません。', 'err'); return; }
+
+  openModal(`使用履歴 ${dateJP(usage.usage_date)}`, `
+    <div class="lot-preview">
+      <span class="mono">${esc(usage.lot_id)}</span>
+      <strong>${esc(usage.product_name)}</strong>
+      <span class="chip" data-s="${usage.source === 'spray' ? '使用中' : '未使用'}">${usage.source === 'spray' ? '防除記録から自動生成' : '手動入力'}</span>
+      <span class="spacer"></span>
+      <span class="muted">${esc(usage.record_no || '')}</span>
+    </div>
+
+    <div class="kv-grid">
+      <div><span>散布場所</span><b>${esc(usage.field_name) || '—'}</b></div>
+      <div><span>作業者</span><b>${esc(usage.worker) || '—'}</b></div>
+      <div><span>確認者</span><b>${esc(usage.checker) || '—'}</b></div>
+      <div><span>薬剤種類</span><b>${esc(usage.chemical_type) || '—'}</b></div>
+      <div><span>指定倍率</span><b>${usage.standard_dilution ? `${num(usage.standard_dilution, 0)} 倍` : '—'}</b></div>
+      <div><span>実使用倍率</span><b>${usage.actual_dilution ? `${num(usage.actual_dilution, 0)} 倍` : '—'}</b></div>
+      <div><span>散布液量</span><b>${usage.spray_volume_l ? `${num(usage.spray_volume_l, 1)} L` : '—'}</b></div>
+      <div><span>使用回数</span><b>${usage.usage_count} 回</b></div>
+      <div><span>使用量</span><b>${num(usage.used_weight)} ${WEIGHT_UNIT}</b></div>
+      <div><span>在庫（前 → 後）</span><b>${num(usage.stock_before)} → ${num(usage.stock_after)}</b></div>
+      <div><span>備考</span><b>${esc(usage.remarks) || '—'}</b></div>
+    </div>
+
+    ${usage.source === 'spray' ? `
+      <p class="hint">この履歴は防除記録から自動生成されています。修正・削除は防除記録側で行ってください。</p>
+      <div class="form-actions">
+        <a class="btn btn-primary" href="#/spray" data-close>防除記録一覧へ</a>
+      </div>` : `
+      <form class="inline-form" id="usageEdit">
+        <label class="field"><span>使用量（${WEIGHT_UNIT}）</span>
+          <input type="number" name="used_weight" min="0" step="0.001" value="${usage.used_weight}">
+        </label>
+        <label class="field"><span>作業者</span><input name="worker" value="${esc(usage.worker)}"></label>
+        <label class="field"><span>備考</span><input name="remarks" value="${esc(usage.remarks)}"></label>
+        <div class="filter-actions">
+          <button class="btn btn-primary" type="submit">保存</button>
+          <button class="btn btn-ghost" type="button" data-action="delete-usage" data-id="${esc(usage.id)}">削除</button>
+        </div>
+      </form>`}
+  `);
+
+  const editForm = $('#usageEdit');
+  if (editForm) {
+    editForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        await db.updateUsage(usage.id, {
+          used_weight: Number(editForm.used_weight.value),
+          worker: editForm.worker.value.trim(),
+          remarks: editForm.remarks.value.trim(),
+        });
+        toast('使用履歴を更新しました。');
+        closeModal();
+        route();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  }
+}
+
+/* ---------------------------------------------------------------- 使用履歴の手動入力 */
+async function viewUsageNew(root, params, id) {
+  const lots = await db.fetchLotsForUsage();
+  if (id !== state.renderId) return;
+
+  const available = lots.filter((l) => Number(l.current_weight) > 0);
+
+  root.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h2>使用履歴の入力</h2>
+        <p>防除記録を使わずに、容器の計量だけで使用量を記録する場合に使います。</p>
+      </div>
+      <div class="spacer"></div>
+      <a class="btn" href="#/spray/new">防除記録を作成</a>
+      <a class="btn btn-ghost" href="#/usage">一覧に戻る</a>
+    </div>
 
     <div class="card form-card">
       <form id="usageForm" novalidate>
-        <div id="usageResult" class="form-ok" hidden></div>
         <p class="form-error" id="usageError" hidden></p>
-
-        <label class="field" style="margin-bottom:14px"><span>ロットID<span class="req">必須</span></span>
-          <select name="pesticide_id" required>
-            <option value="">— 選択してください —</option>
-            ${lots.map((l) => `<option value="${esc(l.id)}"${l.id === params.lot ? ' selected' : ''}>
-              ${esc(l.lot_id)} ｜ ${esc(l.product_name)}（残 ${num(l.current_weight)} / 期限 ${dateJP(l.expiry_date)}）
-            </option>`).join('')}
-          </select>
-        </label>
-        <div id="lotPreview" class="lot-preview" hidden></div>
+        <div class="form-ok" id="usageResult" hidden></div>
 
         <div class="form-grid">
+          <label class="field span-2"><span>使用薬剤（ロット）<span class="req">必須</span></span>
+            <select name="pesticide_id" required>
+              <option value="">— 選択 —</option>
+              ${available.map((l) => `<option value="${esc(l.id)}" data-stock="${l.current_weight}">${esc(l.product_name)}（${esc(l.lot_id)}／残 ${num(l.current_weight)}）</option>`).join('')}
+            </select>
+          </label>
           <label class="field"><span>使用年月日<span class="req">必須</span></span>
             <input type="date" name="usage_date" required value="${todayISO()}" max="${todayISO()}">
           </label>
-          <label class="field"><span>作業者<span class="req">必須</span></span>
-            <input name="worker" required maxlength="60" placeholder="例：佐藤 健一">
+          <label class="field"><span>散布場所</span><input name="field_name" maxlength="80" placeholder="例：第1ほ場 ハウスA"></label>
+          <label class="field"><span>作業者</span><input name="worker" maxlength="60" placeholder="例：佐藤 健一"></label>
+          <label class="field"><span>確認者</span><input name="checker" maxlength="60" placeholder="例：鈴木 美咲"></label>
+          <label class="field"><span>作業前重量（${WEIGHT_UNIT}）<span class="req">必須</span></span>
+            <input type="number" name="before" required min="0" step="0.001" placeholder="例：1.000">
+            <span class="help">選択したロットの現在在庫量を自動で入れます。</span>
           </label>
-          <label class="field"><span>作業前重量<span class="req">必須</span></span>
-            <input type="number" name="weight_before" required min="0.001" step="0.001" placeholder="例：1.000">
+          <label class="field"><span>作業後重量（${WEIGHT_UNIT}）<span class="req">必須</span></span>
+            <input type="number" name="after" required min="0" step="0.001" placeholder="例：0.800">
           </label>
-          <label class="field"><span>作業後重量<span class="req">必須</span></span>
-            <input type="number" name="weight_after" required min="0" step="0.001" placeholder="例：0.700">
+          <label class="field"><span>使用量</span>
+            <input name="used" readonly value="—">
+            <span class="help">作業前重量 − 作業後重量 で自動計算します。</span>
           </label>
-          <label class="field"><span>確認者</span>
-            <input name="checker" maxlength="60" placeholder="例：山田 正">
-          </label>
-          <label class="field"><span>使用量（自動計算）</span>
-            <input name="used_display" readonly value="—">
-          </label>
-          <label class="field span-2"><span>備考</span>
-            <textarea name="remarks" maxlength="500" placeholder="圃場・作物・希釈倍率など"></textarea>
-          </label>
+          <label class="field span-2"><span>備考</span><input name="remarks" maxlength="200" placeholder="例：アブラムシ防除"></label>
         </div>
 
         <div class="form-actions">
-          <button class="btn btn-primary" type="submit"${lots.length ? '' : ' disabled'}>記録する</button>
-          <a class="btn btn-ghost" href="#/inventory">一覧を見る</a>
+          <button class="btn btn-primary" type="submit">記録する</button>
+          <a class="btn btn-ghost" href="#/usage">一覧を見る</a>
         </div>
       </form>
     </div>
   `;
 
   const form = $('#usageForm', root);
-  const preview = $('#lotPreview', root);
-  const currentLot = () => lots.find((l) => l.id === form.pesticide_id.value);
+  const lotSelect = form.pesticide_id;
+  const update = () => {
+    const before = Number(form.before.value);
+    const after = Number(form.after.value);
+    const used = form.before.value !== '' && form.after.value !== '' ? before - after : NaN;
+    form.used.value = Number.isFinite(used) ? num(used) : '—';
+  };
 
-  function refreshPreview() {
-    const lot = currentLot();
-    if (!lot) { preview.hidden = true; return; }
-    preview.hidden = false;
-    preview.innerHTML = `<span class="mono">${esc(lot.lot_id)}</span>
-      <strong>${esc(lot.product_name)}</strong>
-      <span class="muted">現在重量 ${num(lot.current_weight)}</span>
-      <span class="spacer"></span>
-      ${daysCell(lot.days_left)}`;
-    if (!form.weight_before.value) form.weight_before.value = Number(lot.current_weight).toFixed(3);
-    recalc();
-  }
-
-  function recalc() {
-    const before = Number(form.weight_before.value);
-    const after = Number(form.weight_after.value);
-    const ready = form.weight_before.value !== '' && form.weight_after.value !== '';
-    const used = ready ? before - after : NaN;
-    form.used_display.value = Number.isFinite(used) ? used.toFixed(3) : '—';
-    form.used_display.style.color = Number.isFinite(used) && used < 0 ? 'var(--red)' : '';
-  }
-
-  form.pesticide_id.addEventListener('change', refreshPreview);
-  form.weight_before.addEventListener('input', recalc);
-  form.weight_after.addEventListener('input', recalc);
-  refreshPreview();
+  lotSelect.addEventListener('change', () => {
+    const option = lotSelect.selectedOptions[0];
+    if (option && option.dataset.stock) form.before.value = Number(option.dataset.stock).toFixed(3);
+    update();
+  });
+  form.addEventListener('input', update);
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -738,328 +1106,268 @@ async function viewUsageNew(root, params, id) {
     errEl.hidden = true;
     okEl.hidden = true;
 
-    const lot = currentLot();
-    if (!lot) { errEl.textContent = 'ロットIDを選択してください。'; errEl.hidden = false; return; }
-
-    const before = Number(form.weight_before.value);
-    const after = Number(form.weight_after.value);
-    if (!form.worker.value.trim()) { errEl.textContent = '作業者を入力してください。'; errEl.hidden = false; return; }
-    if (!(before > 0)) { errEl.textContent = '作業前重量は0より大きい値を入力してください。'; errEl.hidden = false; return; }
-    if (after > before) { errEl.textContent = '作業後重量が作業前重量を上回っています。重量を確認してください。'; errEl.hidden = false; return; }
-    if (after > Number(lot.current_weight)) {
-      errEl.textContent = `作業後重量が現在重量（${num(lot.current_weight)}）を上回っています。`;
-      errEl.hidden = false;
-      return;
-    }
+    const before = Number(form.before.value);
+    const after = Number(form.after.value);
+    if (!lotSelect.value) { errEl.textContent = '使用薬剤を選択してください。'; errEl.hidden = false; return; }
+    if (!(before > 0) || !(after >= 0)) { errEl.textContent = '作業前重量と作業後重量を入力してください。'; errEl.hidden = false; return; }
+    if (after > before) { errEl.textContent = '作業後重量が作業前重量を上回っています。'; errEl.hidden = false; return; }
 
     const button = form.querySelector('button[type="submit"]');
     button.disabled = true;
     try {
       const result = await db.createUsage({
-        pesticide_id: lot.id,
+        pesticide_id: lotSelect.value,
         usage_date: form.usage_date.value,
+        field_name: form.field_name.value.trim(),
         worker: form.worker.value.trim(),
         checker: form.checker.value.trim(),
-        weight_before: before,
-        weight_after: after,
+        used_weight: Math.round((before - after) * 1000) / 1000,
+        usage_count: 1,
         remarks: form.remarks.value.trim(),
       });
-      okEl.innerHTML = `記録しました。使用量 <strong>${num(result.used_weight)}</strong> ／ ${esc(lot.lot_id)} の在庫は <strong>${num(result.weight_after)}</strong> になりました。`;
-      okEl.hidden = false;
       toast('使用履歴を記録しました。');
-      form.remarks.value = '';
-      form.checker.value = '';
-      form.weight_after.value = '';
-      form.used_display.value = '—';
-      const refreshed = await db.fetchLotsForUsage();
-      const updated = refreshed.find((l) => l.id === lot.id);
-      if (updated) {
-        form.weight_before.value = Number(updated.current_weight).toFixed(3);
-      }
+      okEl.innerHTML = `使用履歴を記録しました（使用量 ${num(result.used_weight)}、在庫 ${num(result.stock_after)}）。<a href="#/usage">一覧で確認する</a>`;
+      okEl.hidden = false;
+      button.disabled = false;
+      form.reset();
+      form.usage_date.value = todayISO();
+      form.used.value = '—';
     } catch (err) {
       errEl.textContent = err.message;
       errEl.hidden = false;
-    } finally {
       button.disabled = false;
     }
   });
 }
 
-/* ---------------------------------------------------------------- 使用履歴一覧 */
-async function viewUsage(root, params, id) {
-  const filters = { from: params.from || '', to: params.to || '', worker: params.worker || '', product: params.product || '' };
-  const items = await db.fetchUsage(filters);
+/* ---------------------------------------------------------------- 農薬使用台帳 */
+async function viewLedger(root, params, id) {
+  const filters = {
+    from: params.from || monthStart(), to: params.to || todayISO(),
+    product: params.product || '', worker: params.worker || '', field: params.field || '',
+  };
+  const list = await db.fetchLedger(filters);
   if (id !== state.renderId) return;
-  state.cache.usage = items;
 
-  const totalUsed = items.reduce((sum, u) => sum + Number(u.used_weight || 0), 0);
+  const total = list.reduce((sum, row) => sum + Number(row.used_weight || 0), 0);
+  const byDrug = new Map();
+  for (const row of list) {
+    const key = row.product_name;
+    const current = byDrug.get(key) || { name: key, count: 0, used: 0, type: row.chemical_type };
+    current.count += 1;
+    current.used += Number(row.used_weight || 0);
+    byDrug.set(key, current);
+  }
 
   root.innerHTML = `
     <div class="page-head">
       <div>
-        <h2>使用履歴一覧</h2>
-        <p>期間・作業者・品名で絞り込めます。使用量は「作業前重量 − 作業後重量」です。</p>
+        <h2>農薬使用台帳</h2>
+        <p>${dateJP(filters.from)} 〜 ${dateJP(filters.to)} ／ ${list.length} 件 ／ 使用量合計 ${num(total)} ${WEIGHT_UNIT}</p>
       </div>
       <div class="spacer"></div>
-      <a class="btn btn-primary" href="#/usage/new">使用を記録</a>
+      <button class="btn" type="button" data-action="ledger-csv">CSV</button>
+      <button class="btn" type="button" data-action="ledger-excel">Excel</button>
+      <button class="btn btn-primary" type="button" data-action="ledger-pdf">PDF（印刷）</button>
     </div>
 
-    <form class="filters" id="usageFilters">
-      <label class="field"><span>開始日</span><input type="date" name="from" value="${esc(filters.from)}"></label>
-      <label class="field"><span>終了日</span><input type="date" name="to" value="${esc(filters.to)}"></label>
-      <label class="field"><span>作業者</span><input type="search" name="worker" value="${esc(filters.worker)}" placeholder="部分一致"></label>
-      <label class="field grow"><span>品名</span><input type="search" name="product" value="${esc(filters.product)}" placeholder="部分一致"></label>
-      <div class="actions">
-        <button class="btn btn-sm btn-primary" type="submit">検索</button>
-        <a class="btn btn-sm btn-ghost" href="#/usage">解除</a>
+    <form class="card filter-bar" id="ledgerFilter">
+      <label class="field"><span>期間（開始）</span><input type="date" name="from" value="${esc(filters.from)}"></label>
+      <label class="field"><span>期間（終了）</span><input type="date" name="to" value="${esc(filters.to)}"></label>
+      <label class="field"><span>薬剤</span><input name="product" value="${esc(filters.product)}"></label>
+      <label class="field"><span>作業者</span><input name="worker" value="${esc(filters.worker)}"></label>
+      <label class="field"><span>散布場所</span><input name="field" value="${esc(filters.field)}"></label>
+      <div class="filter-actions">
+        <button class="btn btn-sm btn-primary" type="submit">集計する</button>
+        <a class="btn btn-sm btn-ghost" href="#/ledger">今月</a>
       </div>
     </form>
 
-    <p class="count-line">${items.length} 件 ／ 使用量合計 ${num(totalUsed)}</p>
+    <div class="grid-2">
+      <section class="card table-card">
+        <div class="card-head"><h3>使用明細</h3><span class="hint">${list.length} 件</span></div>
+        ${list.length ? `
+          <table class="data">
+            <thead><tr><th>使用日</th><th>薬剤名</th><th class="ta-r">使用量</th><th class="ta-r">倍率</th><th>散布場所</th><th>作業者</th></tr></thead>
+            <tbody>
+              ${list.map((row) => `
+                <tr>
+                  <td class="mono">${dateJP(row.usage_date)}</td>
+                  <td>${esc(row.product_name)}<span class="sub-mono">${esc(row.lot_id)}</span></td>
+                  <td class="num">${num(row.used_weight)}</td>
+                  <td class="num">${row.actual_dilution ? num(row.actual_dilution, 0) : '—'}</td>
+                  <td>${esc(row.field_name) || '—'}</td>
+                  <td>${esc(row.worker) || '—'}</td>
+                </tr>`).join('')}
+            </tbody>
+            <tfoot><tr><th colspan="2">合計</th><th class="num">${num(total)}</th><th colspan="3"></th></tr></tfoot>
+          </table>` : '<div class="empty">期間内の使用実績がありません。</div>'}
+      </section>
 
-    ${items.length ? `<div class="table-wrap"><table class="data">
-      <thead><tr>
-        <th>使用年月日</th><th>ロットID</th><th>品名</th><th>作業者</th>
-        <th style="text-align:right">使用量</th><th style="text-align:right">在庫量</th>
-        <th>確認者</th><th style="width:64px"></th>
-      </tr></thead>
-      <tbody>${items.map((u) => `
-        <tr>
-          <td class="mono" data-label="使用年月日">${dateJP(u.usage_date)}</td>
-          <td class="mono" data-label="ロットID">${esc(u.lot_id)}</td>
-          <td class="strong" data-label="品名">${esc(u.product_name)}</td>
-          <td data-label="作業者">${esc(u.worker)}</td>
-          <td class="num" data-label="使用量">${num(u.used_weight)}</td>
-          <td class="num" data-label="在庫量">${num(u.stock_weight)}</td>
-          <td data-label="確認者">${esc(u.checker || '—')}</td>
-          <td style="text-align:right"><button class="btn btn-sm btn-ghost" data-edit="${esc(u.id)}" type="button">修正</button></td>
-        </tr>`).join('')}</tbody></table></div>`
-      : '<div class="card empty"><strong>該当する使用履歴がありません</strong>条件を変えるか、使用を記録してください。</div>'}
+      <section class="card">
+        <div class="card-head"><h3>薬剤別集計</h3><span class="hint">${byDrug.size} 種類</span></div>
+        ${byDrug.size ? `
+          <table class="data compact">
+            <thead><tr><th>薬剤名</th><th class="ta-r">回数</th><th class="ta-r">使用量</th></tr></thead>
+            <tbody>
+              ${Array.from(byDrug.values()).sort((a, b) => b.used - a.used).map((row) => `
+                <tr>
+                  <td>${esc(row.name)}<span class="sub-mono">${esc(row.type || '')}</span></td>
+                  <td class="num">${row.count}</td>
+                  <td class="num">${num(row.used)}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>` : '<div class="empty">集計対象がありません。</div>'}
+      </section>
+    </div>
+
+    <p class="hint">使用量は農薬マスターと同じ重量単位（${WEIGHT_UNIT}）です。投入薬量（mL/g）は使用履歴の詳細で確認できます。</p>
   `;
 
-  $('#usageFilters', root).addEventListener('submit', (event) => {
+  $('#ledgerFilter', root).addEventListener('submit', (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const query = new URLSearchParams();
-    ['from', 'to', 'worker', 'product'].forEach((key) => {
+    const qs = new URLSearchParams();
+    ['from', 'to', 'product', 'worker', 'field'].forEach((key) => {
       const value = form[key].value.trim();
-      if (value) query.set(key, value);
+      if (value) qs.set(key, value);
     });
-    const qs = query.toString();
-    location.hash = `#/usage${qs ? `?${qs}` : ''}`;
+    location.hash = `#/ledger${qs.toString() ? `?${qs}` : ''}`;
   });
 
-  $$('[data-edit]', root).forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const usage = items.find((u) => u.id === btn.dataset.edit);
-      if (usage) openUsageEdit(usage);
-    });
-  });
+  state.cache.ledger = { list, filters, total };
 }
 
-function openUsageEdit(usage) {
-  openModal(`使用履歴を修正（${usage.lot_id}）`, `
-    <form id="usageEditForm" novalidate>
-      <div class="lot-preview">
-        <span class="mono">${esc(usage.lot_id)}</span>
-        <strong>${esc(usage.product_name)}</strong>
-        <span class="muted">入荷重量 ${num(usage.initial_weight)}</span>
-      </div>
-      <p class="form-error" id="usageEditError" hidden></p>
-      <div class="form-grid">
-        <label class="field"><span>使用年月日</span><input type="date" name="usage_date" value="${esc(usage.usage_date)}" max="${todayISO()}"></label>
-        <label class="field"><span>作業者</span><input name="worker" value="${esc(usage.worker)}" maxlength="60"></label>
-        <label class="field"><span>作業前重量</span><input type="number" step="0.001" min="0.001" name="weight_before" value="${esc(usage.weight_before)}"></label>
-        <label class="field"><span>作業後重量</span><input type="number" step="0.001" min="0" name="weight_after" value="${esc(usage.weight_after)}"></label>
-        <label class="field"><span>確認者</span><input name="checker" value="${esc(usage.checker)}" maxlength="60"></label>
-        <label class="field"><span>使用量（自動）</span><input readonly value="${num(usage.used_weight)}"></label>
-        <label class="field span-2"><span>備考</span><textarea name="remarks" maxlength="500">${esc(usage.remarks)}</textarea></label>
-      </div>
-      <p style="font-size:11px;color:var(--ink-3);margin:0 0 12px">保存すると、このロットの現在重量と状態が自動で再計算されます。</p>
-      <div class="form-actions">
-        <button class="btn btn-primary" type="submit">保存する</button>
-        <button class="btn btn-ghost" type="button" id="usageEditCancel">取消</button>
-      </div>
-    </form>
-  `);
-
-  $('#usageEditCancel').addEventListener('click', closeModal);
-  $('#usageEditForm').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const errEl = $('#usageEditError');
-    errEl.hidden = true;
-    try {
-      await db.updateUsage(usage.id, {
-        usage_date: form.usage_date.value,
-        worker: form.worker.value.trim(),
-        checker: form.checker.value.trim(),
-        weight_before: Number(form.weight_before.value),
-        weight_after: Number(form.weight_after.value),
-        remarks: form.remarks.value.trim(),
-      });
-      closeModal();
-      toast('使用履歴を修正しました。在庫を再計算しました。');
-      route();
-    } catch (err) {
-      errEl.textContent = err.message;
-      errEl.hidden = false;
-    }
-  });
-}
-
-/* ---------------------------------------------------------------- CSV出力 */
-async function viewExport(root, params, id) {
-  const { master, usage } = await db.fetchAllForExport();
-  if (id !== state.renderId) return;
-  state.cache.export = { master, usage };
-
-  root.innerHTML = `
-    <div class="page-head">
-      <div>
-        <h2>CSV出力</h2>
-        <p>Excel でそのまま開ける形式（UTF-8 BOM付き）で保存します。</p>
-      </div>
-    </div>
-
-    <div class="tile-grid">
-      <section class="card tile">
-        <h3>農薬マスター</h3>
-        <p>${master.length} 件 ／ 品名・成分／濃度・保管場所・保管容器・入荷年月日・枝番・ロットID・有効期限・入荷重量・現在重量・状態</p>
-        <div class="row">
-          <button class="btn" data-export="master" type="button">CSVを保存</button>
-        </div>
-      </section>
-
-      <section class="card tile">
-        <h3>使用履歴</h3>
-        <p>${usage.length} 件 ／ 使用年月日・ロットID・品名・作業者・作業前重量・作業後重量・使用量・在庫量・確認者・備考</p>
-        <div class="row">
-          <button class="btn" data-export="usage" type="button">CSVを保存</button>
-        </div>
-      </section>
-    </div>
-
-    <section class="panel" style="margin-top:18px">
-      <div class="panel-head"><h3>出力される内容</h3><span class="hint">先頭3行のプレビュー</span></div>
-      <div class="panel-body">
-        <p style="font-size:12px;color:var(--ink-2);margin:0 0 8px">農薬マスター</p>
-        ${preview(masterExport(master).slice(0, 3))}
-        <p style="font-size:12px;color:var(--ink-2);margin:16px 0 8px">使用履歴</p>
-        ${preview(usageExport(usage).slice(0, 3))}
-      </div>
-    </section>
-
-    <section class="panel" style="margin-top:18px">
-      <div class="panel-head"><h3>バックアップについて</h3></div>
-      <div class="panel-body" style="font-size:12.5px;color:var(--ink-2)">
-        <p style="margin:0 0 6px">CSV は帳簿・報告用です。システム全体のバックアップは Supabase 側で取得します。</p>
-        <p style="margin:0">Supabase ダッシュボード → <strong>Database</strong> → <strong>Backups</strong> で日次バックアップを確認できます（有料プラン）。無料プランでは <code>pg_dump</code> を手元で実行してください。手順は README の「バックアップ方法」に記載しています。</p>
-      </div>
-    </section>
-  `;
-
-  $$('[data-export]', root).forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const stamp = todayISO().replace(/-/g, '');
-      if (btn.dataset.export === 'master') {
-        downloadCsv(`pesticide_master_${stamp}.csv`, toCsv(masterExport(master).columns ? masterColumns() : [], master));
-      } else {
-        downloadCsv(`pesticide_usage_${stamp}.csv`, toCsv(usageColumns(), usage));
-      }
-      toast('CSVを保存しました。');
-    });
-  });
-}
-
-function masterColumns() {
-  return [
-    { label: 'ロットID', value: 'lot_id' },
+/* ---------------------------------------------------------------- 出力 */
+const COLUMNS = {
+  master: [
     { label: '品名', value: 'product_name' },
+    { label: 'ロットID', value: 'lot_id' },
     { label: '成分／濃度', value: 'ingredient' },
     { label: '保管場所', value: 'storage_location' },
     { label: '保管容器', value: 'container_type' },
-    { label: '入荷年月日', value: 'arrival_date' },
-    { label: '枝番', value: (r) => String(r.arrival_seq).padStart(3, '0') },
-    { label: '有効期限', value: 'expiry_date' },
-    { label: '入荷重量', value: 'initial_weight' },
-    { label: '現在重量', value: 'current_weight' },
+    { label: '入荷年月日', value: (r) => dateJP(r.arrival_date) },
+    { label: '有効期限', value: (r) => dateJP(r.expiry_date) },
+    { label: '入荷重量', value: 'initial_weight', type: 'number' },
+    { label: '現在在庫量', value: 'current_weight', type: 'number' },
     { label: '状態', value: 'status' },
-    { label: '残日数', value: 'days_left' },
-    { label: '登録日時', value: (r) => String(r.created_at).slice(0, 19).replace('T', ' ') },
-    { label: '更新日時', value: (r) => String(r.updated_at).slice(0, 19).replace('T', ' ') },
-  ];
-}
-
-function usageColumns() {
-  return [
-    { label: '使用年月日', value: 'usage_date' },
+  ],
+  usage: [
+    { label: '使用年月日', value: (r) => dateJP(r.usage_date) },
     { label: 'ロットID', value: 'lot_id' },
     { label: '品名', value: 'product_name' },
+    { label: '散布場所', value: 'field_name' },
     { label: '作業者', value: 'worker' },
-    { label: '作業前重量', value: 'weight_before' },
-    { label: '作業後重量', value: 'weight_after' },
-    { label: '使用量', value: 'used_weight' },
-    { label: '在庫量', value: 'stock_weight' },
     { label: '確認者', value: 'checker' },
+    { label: '薬剤種類', value: 'chemical_type' },
+    { label: '指定倍率', value: 'standard_dilution', type: 'number' },
+    { label: '実使用倍率', value: 'actual_dilution', type: 'number' },
+    { label: '散布液量(L)', value: 'spray_volume_l', type: 'number' },
+    { label: '投入薬量', value: 'used_weight', type: 'number' },
+    { label: '使用前在庫', value: 'stock_before', type: 'number' },
+    { label: '使用後在庫', value: 'stock_after', type: 'number' },
+  ],
+  spray: [
+    { label: '記録番号', value: 'record_no' },
+    { label: '散布日', value: (r) => dateJP(r.spray_date) },
+    { label: '散布場所', value: 'field_name' },
+    { label: 'ハウス名', value: 'house_name' },
+    { label: '作業者', value: 'worker' },
+    { label: '確認者', value: 'checker' },
+    { label: '散布液総量(L)', value: 'total_spray_volume_l', type: 'number' },
+    { label: '使用薬剤', value: 'product_names' },
+    { label: '薬剤数', value: 'detail_count', type: 'number' },
     { label: '備考', value: 'remarks' },
-    { label: '登録日時', value: (r) => String(r.created_at).slice(0, 19).replace('T', ' ') },
+  ],
+  ledger: [
+    { label: '使用日', value: (r) => dateJP(r.usage_date) },
+    { label: '薬剤名', value: 'product_name' },
+    { label: 'ロットID', value: 'lot_id' },
+    { label: '使用量', value: 'used_weight', type: 'number' },
+    { label: '倍率', value: 'actual_dilution', type: 'number' },
+    { label: '散布場所', value: 'field_name' },
+    { label: '作業者', value: 'worker' },
+    { label: '確認者', value: 'checker' },
+    { label: '薬剤種類', value: 'chemical_type' },
+    { label: '使用回数', value: 'usage_count', type: 'number' },
+  ],
+};
+
+const LABELS = { master: '農薬マスター', usage: '使用履歴', spray: '防除記録', ledger: '農薬使用台帳' };
+
+async function collectFor(kind, filters) {
+  if (kind === 'master') return db.fetchInventory({});
+  if (kind === 'usage') return db.fetchUsage(filters);
+  if (kind === 'spray') return db.fetchSprayRecords(filters);
+  return db.fetchLedger(filters);
+}
+
+async function viewExport(root, params, id) {
+  const period = { from: params.from || monthStart(), to: params.to || todayISO() };
+  if (id !== state.renderId) return;
+
+  const cards = [
+    ['master', '品名・ロット・在庫・状態の一覧', false],
+    ['usage', 'いつ・誰が・どこで・どれだけ使ったか', true],
+    ['spray', '防除記録（記録番号・散布内容）', true],
+    ['ledger', '期間で集計した使用台帳', true],
   ];
-}
 
-function masterExport(rows) { return rows; }
-function usageExport(rows) { return rows; }
+  root.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h2>CSV・帳票出力</h2>
+        <p>CSV は Excel でそのまま開けます。Excel は複数シート、PDF は印刷ダイアログから「PDF に保存」を選びます。</p>
+      </div>
+    </div>
 
-function preview(rows) {
-  if (!rows.length) return '<div class="empty" style="padding:16px">データがありません。</div>';
-  const columns = rows === state.cache.export.master ? masterColumns() : usageColumns();
-  return `<div class="table-wrap"><table class="data" style="min-width:0">
-    <thead><tr>${columns.slice(0, 6).map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead>
-    <tbody>${rows.map((r) => `<tr>${columns.slice(0, 6).map((c) => `<td>${esc(typeof c.value === 'function' ? c.value(r) : r[c.value])}</td>`).join('')}</tr>`).join('')}</tbody>
-  </table></div>`;
-}
+    <form class="card filter-bar" id="exportPeriod">
+      <label class="field"><span>期間（開始）</span><input type="date" name="from" value="${esc(period.from)}"></label>
+      <label class="field"><span>期間（終了）</span><input type="date" name="to" value="${esc(period.to)}"></label>
+      <div class="filter-actions"><button class="btn btn-sm" type="submit">期間を反映</button></div>
+      <p class="hint" style="flex-basis:100%;margin:0">期間は「使用履歴」「防除記録」「農薬使用台帳」に適用されます（農薬マスターは全件）。</p>
+    </form>
 
-/* ---------------------------------------------------------------- 初期化 */
-$('#modalClose').addEventListener('click', closeModal);
-$('#modal').addEventListener('click', (event) => { if (event.target.id === 'modal') closeModal(); });
-document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeModal(); });
+    <div class="export-grid">
+      ${cards.map(([kind, description, hasPeriod]) => `
+        <section class="card export-card">
+          <h3>${LABELS[kind]}</h3>
+          <p>${description}${hasPeriod ? `<span class="sub-mono">${dateJP(period.from)} 〜 ${dateJP(period.to)}</span>` : ''}</p>
+          <div class="export-actions">
+            <button class="btn btn-sm" type="button" data-export="csv" data-kind="${kind}">CSV</button>
+            <button class="btn btn-sm" type="button" data-export="excel" data-kind="${kind}">Excel</button>
+            <button class="btn btn-sm btn-primary" type="button" data-export="pdf" data-kind="${kind}">PDF</button>
+          </div>
+        </section>`).join('')}
+    </div>
 
-async function boot() {
-  if (!db.isConfigured) {
-    $('#boot').hidden = true;
-    $('#setupNotice').hidden = false;
-    return;
-  }
-  try {
-    const session = await db.getSession();
-    if (session) {
-      state.session = session;
-      showApp();
-      if (!location.hash) location.hash = '#/dashboard';
-      await route();
-    } else {
-      renderAuth();
-    }
-  } catch (err) {
-    renderAuth();
-    $('#authError').textContent = err.message;
-    $('#authError').hidden = false;
-  }
+    <section class="card">
+      <div class="card-head"><h3>一括出力（Excel 1ファイル）</h3><span class="hint">4シート</span></div>
+      <p class="hint" style="margin-top:0">農薬マスター・使用履歴・防除記録・使用台帳を1つの Excel にまとめます。</p>
+      <button class="btn btn-primary" type="button" data-export="excel-all" data-kind="all">まとめて Excel 出力</button>
+    </section>
 
-  db.onAuthChange((session) => {
-    state.session = session;
-    if (!session) {
-      $('#app').hidden = true;
-      renderAuth();
-    }
+    <section class="card">
+      <div class="card-head"><h3>PDF 出力の使い方</h3></div>
+      <ol class="steps">
+        <li>「PDF」ボタンを押すと印刷用のページが開きます。</li>
+        <li>印刷先で「PDF に保存」を選び、保存します（A4 横向き推奨）。</li>
+        <li>防除記録は「防除用薬剤希釈倍率計算記録書」のレイアウトで出力されます。</li>
+      </ol>
+    </section>
+  `;
+
+  const periodForm = $('#exportPeriod', root);
+  periodForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const qs = new URLSearchParams({ from: periodForm.from.value, to: periodForm.to.value });
+    location.hash = `#/export?${qs}`;
   });
+  state.cache.exportPeriod = period;
 }
 
-console.info(`農薬在庫管理システム v${APP_VERSION}`);
-boot();
-
-/* ---------------------------------------------------------------- Excel一括取込 */
-const impState = { mod: null, parsed: null, busy: false };
+/* ---------------------------------------------------------------- Excel 一括取込 */
+const imp = { mod: null, parsed: null, busy: false };
 
 async function openImport() {
   openModal('Excel一括取込', `
@@ -1071,9 +1379,9 @@ async function openImport() {
     <div id="impBody"><div class="empty">読み込んでいます…</div></div>
   `, { wide: true });
 
-  if (!impState.mod) {
+  if (!imp.mod) {
     try {
-      impState.mod = await import('./excel.js');
+      imp.mod = await import('./excel.js');
     } catch (err) {
       $('#impBody').innerHTML = `<div class="card empty"><strong>取込機能を読み込めませんでした</strong>${esc(err.message)}</div>`;
       return;
@@ -1091,11 +1399,10 @@ function impStep(n) {
 
 function renderImportPick() {
   impStep(1);
-  const startRow = impState.mod ? impState.mod.DATA_START_ROW : 5;
   $('#impBody').innerHTML = `
     <div class="drop" id="impDrop">
       <strong>Excel ファイル（.xlsx / .xls）を選択</strong>
-      <p>シート「<b>農薬リスト</b>」の<b>${startRow}行目</b>から読み込みます。ここへのドラッグ＆ドロップも使えます。<br><span class="imp-hint">.xlsx / .xls ・ 20MBまで ・ プレビューは先頭200行</span></p>
+      <p>シート「<b>農薬リスト</b>」の<b>5行目</b>から読み込みます。ここへのドラッグ＆ドロップも使えます。<br><span class="imp-hint">.xlsx / .xls ・ 20MBまで ・ プレビューは先頭200行</span></p>
       <div class="drop-actions">
         <button class="btn btn-sm btn-primary" type="button" id="impPick">ファイルを選択</button>
         <button class="btn btn-sm btn-ghost" type="button" id="impTpl">テンプレートを保存</button>
@@ -1131,47 +1438,54 @@ function renderImportPick() {
   drop.addEventListener('drop', (event) => {
     event.preventDefault();
     drop.classList.remove('is-over');
-    const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+    const file = event.dataTransfer?.files?.[0];
     if (file) handleImportFile(file);
   });
-  $('#impTpl').addEventListener('click', downloadImportTemplate);
+  $('#impTpl').addEventListener('click', async () => {
+    try {
+      const XLSX = await imp.mod.loadXlsx();
+      const bytes = imp.mod.buildTemplate(XLSX);
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = '農薬取込テンプレート.xlsx';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (err) { toast(err.message, 'err'); }
+  });
 }
 
 async function handleImportFile(file) {
-  if (!file || impState.busy) return;
+  if (imp.busy) return;
   const showError = (message) => {
     const el = $('#impError');
-    if (!el) { toast(message, 'err'); return; }
-    el.textContent = message;
-    el.hidden = false;
+    if (el) { el.textContent = message; el.hidden = false; } else { toast(message, 'err'); }
   };
   if (!/\.(xlsx|xls)$/i.test(file.name)) { showError('Excel ファイル（.xlsx / .xls）を選択してください。'); return; }
   if (file.size > 20 * 1024 * 1024) { showError('ファイルサイズが20MBを超えています。'); return; }
 
-  const xls = impState.mod;
-  const errEl = $('#impError');
-  if (errEl) errEl.hidden = true;
+  const xls = imp.mod;
   impStep(2);
   $('#impBody').innerHTML = '<div class="empty">シートを読み込んでいます…</div>';
-
   try {
     const parsed = await xls.parseFile(file);
-    if (!parsed.totalRows) throw new Error(`シート「${parsed.sheetName}」の${xls.DATA_START_ROW}行目以降にデータがありません。`);
+    if (!parsed.totalRows) throw new Error(`シート「${parsed.sheetName}」の5行目以降にデータがありません。`);
     const dates = xls.arrivalDates(parsed.records);
     const seqMap = dates.length ? await db.fetchLotSeqMap(dates) : {};
     xls.applyLotIds(parsed.records, seqMap);
-    impState.parsed = parsed;
+    imp.parsed = parsed;
     renderImportPreview();
   } catch (err) {
     renderImportPick();
-    impStep(1);
     showError(err.message);
   }
 }
 
 function renderImportPreview() {
   impStep(2);
-  const parsed = impState.parsed;
+  const parsed = imp.parsed;
   const shown = parsed.records.slice(0, 200);
   const hidden = parsed.records.length - shown.length;
 
@@ -1197,31 +1511,24 @@ function renderImportPreview() {
       </tr>`;
   }).join('');
 
-  const skipNote = parsed.errorCount
-    ? `エラー ${parsed.errorCount} 行はスキップします（赤い行）。`
-    : 'すべての行を登録できます。';
-
   $('#impBody').innerHTML = `
     <div class="imp-sum">
-      <div><span>ファイル</span><strong style="font-family:var(--mono);font-size:11.5px">${esc(parsed.fileName || '')}</strong></div>
+      <div><span>ファイル</span><strong style="font-size:11.5px">${esc(parsed.fileName || '')}</strong></div>
       <div><span>シート</span><strong style="font-size:12.5px">${esc(parsed.sheetName)}</strong></div>
       <div><span>読込行</span><strong>${parsed.totalRows}<em>行</em></strong></div>
       <div><span>登録対象</span><strong>${parsed.validCount}<em>件</em></strong></div>
       <div><span>スキップ</span><strong style="color:${parsed.errorCount ? 'var(--red)' : 'var(--ink-3)'}">${parsed.errorCount}<em>行</em></strong></div>
     </div>
-
     <div class="imp-scroll">
       <table class="data imp-table">
-        <thead>
-          <tr><th>行</th><th>農薬名</th><th>所在</th><th>単位</th><th>購入年月日</th><th>有効期限</th><th>購入時</th><th>棚卸時</th><th>ロットID</th><th>判定</th></tr>
-        </thead>
+        <thead><tr><th>行</th><th>農薬名</th><th>所在</th><th>単位</th><th>購入年月日</th><th>有効期限</th><th>購入時</th><th>棚卸時</th><th>ロットID</th><th>判定</th></tr></thead>
         <tbody>${body}</tbody>
       </table>
     </div>
     ${hidden > 0 ? `<p class="imp-note">プレビューは先頭200行まで表示しています（残り ${hidden} 行も取り込み対象です）。</p>` : ''}
     <p class="imp-note">
-      ${skipNote}
-      ロットIDは入荷日ごとに <b>LOT-YYYYMMDD-0001</b> の連番で採番します（既存の取込分があれば続きの番号）。
+      ${parsed.errorCount ? `エラー ${parsed.errorCount} 行はスキップします（赤い行）。` : 'すべての行を登録できます。'}
+      ロットIDは入荷日ごとに <b>YYYYMMDD-001</b> の連番で採番します（既存分があれば続きの番号）。
       状態は棚卸時重量が0より大きければ「未使用」、0なら「使用済」で登録します。
     </p>
     <p class="form-error" id="impError2" hidden></p>
@@ -1231,16 +1538,15 @@ function renderImportPreview() {
     </div>
   `;
 
-  $('#impBack').addEventListener('click', () => { impState.parsed = null; renderImportPick(); });
+  $('#impBack').addEventListener('click', () => { imp.parsed = null; renderImportPick(); });
   $('#impRun').addEventListener('click', runImport);
 }
 
 async function runImport() {
-  if (impState.busy) return;
-  const xls = impState.mod;
-  const payload = xls.toPayload(impState.parsed.records);
+  if (imp.busy) return;
+  const payload = imp.mod.toPayload(imp.parsed.records);
   if (!payload.length) return;
-  impState.busy = true;
+  imp.busy = true;
   const button = $('#impRun');
   button.disabled = true;
   button.textContent = '登録しています…';
@@ -1248,10 +1554,10 @@ async function runImport() {
   if (errEl) errEl.hidden = true;
   try {
     const result = await db.createPesticidesBulk(payload);
-    impState.busy = false;
+    imp.busy = false;
     renderImportResult(result.done, result.failed);
   } catch (err) {
-    impState.busy = false;
+    imp.busy = false;
     button.disabled = false;
     button.textContent = `${payload.length}件を登録する`;
     if (errEl) { errEl.textContent = err.message; errEl.hidden = false; } else { toast(err.message, 'err'); }
@@ -1260,41 +1566,13 @@ async function runImport() {
 
 function renderImportResult(done, failed) {
   impStep(3);
-  const parsed = impState.parsed;
-  const skipped = parsed ? parsed.records.filter((record) => !record.valid) : [];
-  const skipTotal = skipped.length + failed.length;
-
-  const failedByLot = new Map(failed.map((item) => [item.row.lot_id, item.message]));
+  const parsed = imp.parsed;
+  const skipped = parsed ? parsed.records.filter((r) => !r.valid) : [];
   const reasons = [
-    ...skipped.map((record) => ({
-      rowNo: record.rowNo,
-      name: record.data.product_name,
-      lot: '—',
-      why: record.errors.join(' / '),
-    })),
-    ...failed.map((item) => ({
-      rowNo: '—',
-      name: item.row.product_name,
-      lot: item.row.lot_id,
-      why: item.message,
-    })),
+    ...skipped.map((r) => ({ rowNo: r.rowNo, name: r.data.product_name, lot: '—', why: r.errors.join(' / ') })),
+    ...failed.map((f) => ({ rowNo: '—', name: f.row.product_name, lot: f.row.lot_id, why: f.message })),
   ];
-
-  const reasonTable = reasons.length ? `
-    <div class="imp-scroll" style="margin-top:14px">
-      <table class="data imp-table">
-        <thead><tr><th>行</th><th>農薬名</th><th>ロットID</th><th>理由</th></tr></thead>
-        <tbody>
-          ${reasons.map((r) => `
-            <tr class="imp-row-err">
-              <td data-label="行" class="num">${r.rowNo}</td>
-              <td data-label="農薬名">${esc(r.name) || '—'}</td>
-              <td data-label="ロットID" class="mono">${esc(r.lot) || '—'}</td>
-              <td data-label="理由" class="imp-why">${esc(r.why)}</td>
-            </tr>`).join('')}
-        </tbody>
-      </table>
-    </div>` : '';
+  const skipTotal = reasons.length;
 
   $('#impBody').innerHTML = `
     <div class="imp-sum">
@@ -1302,44 +1580,192 @@ function renderImportResult(done, failed) {
       <div><span>スキップ</span><strong style="color:${skipTotal ? 'var(--red)' : 'var(--ink-3)'}">${skipTotal}<em>行</em></strong></div>
       <div><span>ファイル</span><strong style="font-size:11.5px">${esc(parsed ? parsed.fileName : '')}</strong></div>
     </div>
-    <p class="imp-note">${done.length}件を登録しました。${failedByLot.size ? 'データベース側で受け付けられなかった行は下に表示しています。' : ''}</p>
-    ${reasonTable}
+    <p class="imp-note">${done.length}件を登録しました。</p>
+    ${reasons.length ? `
+      <div class="imp-scroll" style="margin-top:14px">
+        <table class="data imp-table">
+          <thead><tr><th>行</th><th>農薬名</th><th>ロットID</th><th>理由</th></tr></thead>
+          <tbody>
+            ${reasons.map((r) => `
+              <tr class="imp-row-err">
+                <td data-label="行" class="num">${r.rowNo}</td>
+                <td data-label="農薬名">${esc(r.name) || '—'}</td>
+                <td data-label="ロットID" class="mono">${esc(r.lot) || '—'}</td>
+                <td data-label="理由" class="imp-why">${esc(r.why)}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>` : ''}
     <div class="form-actions">
       <a class="btn btn-primary" href="#/inventory">農薬一覧で確認する</a>
       <button class="btn btn-ghost" type="button" id="impAgain">続けて取り込む</button>
     </div>
   `;
-
   const again = $('#impAgain');
-  if (again) again.addEventListener('click', () => { impState.parsed = null; renderImportPick(); });
+  if (again) again.addEventListener('click', () => { imp.parsed = null; renderImportPick(); });
   if (done.length) toast(`${done.length}件を取り込みました。`);
 }
 
-async function downloadImportTemplate() {
-  try {
-    const xls = impState.mod;
-    const XLSX = await xls.loadXlsx();
-    const bytes = xls.buildTemplate(XLSX);
-    const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = '農薬取込テンプレート.xlsx';
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
-  } catch (err) {
-    toast(err.message, 'err');
-  }
-}
+/* ---------------------------------------------------------------- 操作（委譲） */
+document.addEventListener('click', async (event) => {
+  const importBtn = event.target.closest('[data-action="import"]');
+  if (importBtn) { event.preventDefault(); openImport(); return; }
 
-document.addEventListener('click', (event) => {
-  const trigger = event.target.closest('[data-action="import"]');
-  if (trigger) {
-    event.preventDefault();
-    openImport();
+  const lotRow = event.target.closest('[data-open-lot]');
+  if (lotRow) { openLot(lotRow.dataset.openLot); return; }
+
+  const sprayRow = event.target.closest('[data-open-spray]');
+  if (sprayRow) { openSpray(sprayRow.dataset.openSpray); return; }
+
+  const usageRow = event.target.closest('[data-open-usage]');
+  if (usageRow) { openUsage(usageRow.dataset.openUsage); return; }
+
+  if (event.target.closest('#modal [href^="#/"], [data-close]')) closeModal();
+
+  const retire = event.target.closest('[data-action="retire-lot"]');
+  if (retire) {
+    if (!confirm('このロットを「廃棄」にします。よろしいですか？')) return;
+    try {
+      await db.setLotStatus(retire.dataset.id, '廃棄');
+      toast('廃棄にしました。');
+      closeModal();
+      route();
+    } catch (err) { toast(err.message, 'err'); }
     return;
   }
-  if (event.target.closest('#modal [href^="#/"]')) closeModal();
+
+  const printBtn = event.target.closest('[data-action="print-sheet"]');
+  if (printBtn) {
+    const { record, details } = await db.fetchSprayRecord(printBtn.dataset.id);
+    printDocument({
+      title: '防除用薬剤希釈倍率計算記録書',
+      subtitle: `${record.record_no} ／ ${dateJP(record.spray_date)} ／ ${record.field_name}${record.house_name ? ` ${record.house_name}` : ''}`,
+      html: sheetHtml(record, details).replace(/^<div class="sheet">|<\/div>$/g, ''),
+      landscape: true,
+    });
+    return;
+  }
+
+  const deleteSpray = event.target.closest('[data-action="delete-spray"]');
+  if (deleteSpray) {
+    if (!confirm(`防除記録 ${deleteSpray.dataset.no} を削除します。使用履歴も削除され、在庫は元に戻ります。よろしいですか？`)) return;
+    try {
+      await db.deleteSprayRecord(deleteSpray.dataset.id);
+      toast('防除記録を削除しました。在庫を再計算しました。');
+      closeModal();
+      route();
+    } catch (err) { toast(err.message, 'err'); }
+    return;
+  }
+
+  const deleteUsage = event.target.closest('[data-action="delete-usage"]');
+  if (deleteUsage) {
+    if (!confirm('この使用履歴を削除します。在庫は元に戻ります。よろしいですか？')) return;
+    try {
+      await db.deleteUsage(deleteUsage.dataset.id);
+      toast('使用履歴を削除しました。');
+      closeModal();
+      route();
+    } catch (err) { toast(err.message, 'err'); }
+    return;
+  }
+
+  const exportBtn = event.target.closest('[data-export]');
+  if (exportBtn) {
+    const kind = exportBtn.dataset.kind;
+    const mode = exportBtn.dataset.export;
+    const period = state.cache.exportPeriod || { from: monthStart(), to: todayISO() };
+    const filters = { from: period.from, to: period.to };
+    exportBtn.disabled = true;
+    try {
+      if (mode === 'excel-all') {
+        const [master, usage, spray, ledger] = await Promise.all([
+          collectFor('master', filters), collectFor('usage', filters),
+          collectFor('spray', filters), collectFor('ledger', filters),
+        ]);
+        await downloadExcel(`農薬在庫管理_${stamp()}.xlsx`, [
+          { name: '農薬マスター', columns: COLUMNS.master, rows: master },
+          { name: '使用履歴', columns: COLUMNS.usage, rows: usage },
+          { name: '防除記録', columns: COLUMNS.spray, rows: spray },
+          { name: '農薬使用台帳', columns: COLUMNS.ledger, rows: ledger },
+        ]);
+        toast('Excel（4シート）を出力しました。');
+        return;
+      }
+
+      const rows = await collectFor(kind, filters);
+      if (!rows.length) { toast('出力するデータがありません。', 'err'); return; }
+      const columns = COLUMNS[kind];
+      const label = LABELS[kind];
+
+      if (mode === 'csv') {
+        downloadCsv(`${label}_${stamp()}.csv`, columns, rows);
+        toast(`${label}のCSVを出力しました。`);
+      } else if (mode === 'excel') {
+        await downloadExcel(`${label}_${stamp()}.xlsx`, [{ name: label, columns, rows }]);
+        toast(`${label}のExcelを出力しました。`);
+      } else {
+        printDocument({
+          title: label,
+          subtitle: `全 ${rows.length} 件`,
+          meta: kind === 'master' ? [['出力日', dateJP(todayISO())]] : [['対象期間', `${dateJP(filters.from)} 〜 ${dateJP(filters.to)}`], ['件数', `${rows.length} 件`]],
+          columns, rows, landscape: true,
+        });
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      exportBtn.disabled = false;
+    }
+    return;
+  }
+
+  const ledgerAction = event.target.closest('[data-action^="ledger-"]');
+  if (ledgerAction) {
+    const cache = state.cache.ledger;
+    if (!cache || !cache.list.length) { toast('出力するデータがありません。', 'err'); return; }
+    const mode = ledgerAction.dataset.action.replace('ledger-', '');
+    try {
+      if (mode === 'csv') {
+        downloadCsv(`農薬使用台帳_${stamp()}.csv`, COLUMNS.ledger, cache.list);
+      } else if (mode === 'excel') {
+        await downloadExcel(`農薬使用台帳_${stamp()}.xlsx`, [{ name: '農薬使用台帳', columns: COLUMNS.ledger, rows: cache.list }]);
+      } else {
+        printDocument({
+          title: '農薬使用台帳',
+          subtitle: `${dateJP(cache.filters.from)} 〜 ${dateJP(cache.filters.to)} ／ ${cache.list.length} 件`,
+          columns: COLUMNS.ledger, rows: cache.list, landscape: true,
+        });
+      }
+    } catch (err) { toast(err.message, 'err'); }
+  }
 });
+
+/* ---------------------------------------------------------------- 起動 */
+async function boot() {
+  if (!db.isConfigured) {
+    $('#boot').hidden = true;
+    $('#setupNotice').hidden = false;
+    return;
+  }
+
+  const session = await db.getSession();
+  if (session) {
+    showApp(session);
+  } else {
+    $('#boot').hidden = true;
+    $('#auth').hidden = false;
+    setAuthMode('signin');
+  }
+
+  db.onAuthChange((next) => {
+    if (next) showApp(next);
+    else {
+      state.session = null;
+      $('#app').hidden = true;
+      $('#auth').hidden = false;
+    }
+  });
+}
+
+boot();

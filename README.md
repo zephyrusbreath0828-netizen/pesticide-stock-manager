@@ -1,478 +1,212 @@
-# 農薬在庫管理システム v1.0.0
+# 農薬在庫管理システム v1.1.0
 
-農薬の**入荷・保管・使用履歴**を記録し、**現在在庫量**と**有効期限**を管理する Web アプリケーションです。
-容器（1本・1袋）ごとにロットIDを自動採番し、誰がいつ何をどれだけ使ったかを残します。
+農薬の入荷・保管・在庫・使用履歴・防除記録を一元管理する Web アプリケーションです。
+「防除用薬剤希釈倍率計算記録書」を電子化し、防除記録を保存すると **使用履歴の生成 → 在庫の減算 → 監査ログの記録** まで自動で行います。
 
-- フロントエンド: HTML / CSS / JavaScript（ビルド不要）
-- バックエンド: **Supabase**（認証・API・PostgreSQL）
-- データベース: **PostgreSQL**
-- デプロイ: **Vercel**（静的サイトとして配信）
-- 認証: **メールアドレス＋パスワード**
-- バージョン: **v1.0.0**
-
-> 初心者の方向けに、コピー＆ペーストで進められる手順で書いています。
-> 所要時間は約 20 分です。
-
----
-
-## 目次
-
-1. [システム概要](#1-システム概要)
-2. [インストール手順](#2-インストール手順)
-3. [Supabase 設定手順](#3-supabase-設定手順)
-4. [Vercel デプロイ手順](#4-vercel-デプロイ手順)
-5. [農薬登録方法](#5-農薬登録方法)
-6. [使用履歴登録方法](#6-使用履歴登録方法)
-7. [CSV 出力方法](#7-csv-出力方法)
-8. [バックアップ方法](#8-バックアップ方法)
-9. [トラブルシューティング](#9-トラブルシューティング)
+- フロントエンド：HTML / CSS / JavaScript（ビルド不要）
+- バックエンド：Supabase（PostgreSQL ＋ 認証）
+- デプロイ：Vercel（静的サイト）
 
 ---
 
 ## 1. システム概要
 
-### 1-1. 何ができるか
-
 | 機能 | 内容 |
-|---|---|
-| 農薬在庫管理 | 入荷した容器ごとに1レコード。ロットIDを自動採番（`20261129-001`） |
-| 使用履歴管理 | 使用年月日・作業者・確認者・作業前後の重量・備考を記録 |
-| 在庫量の自動計算 | **現在在庫量 ＝ 最新の作業後重量**（DB のトリガーが自動更新） |
-| 使用量の自動計算 | **使用量 ＝ 作業前重量 − 作業後重量**（DB の生成列。手入力不可） |
-| 有効期限管理 | 残日数を計算し、緑／黄／橙／赤の4段階で色分け |
-| アラート | 180日以内・90日以内・30日以内・在庫不足（初期重量の20%以下） |
-| 監査 | 登録・更新・削除を `pesticide_audit_log` に自動記録（アプリからは改ざん不可） |
-| CSV 出力 | 農薬マスター・使用履歴を Excel で開ける形式で保存 |
+| --- | --- |
+| ダッシュボード | 登録農薬数・使用中・期限180/90/30日以内・在庫不足・最近の防除記録 |
+| 農薬一覧 | 品名／ロットID／保管場所で検索、有効期限の色分け（緑・黄・橙・赤） |
+| 農薬登録 | 入荷した容器ごとに登録。ロットIDは `YYYYMMDD-001` で自動採番 |
+| 防除記録 | 記録書の入力（薬剤は最大3種類）。保存で使用履歴・在庫が自動更新 |
+| 使用履歴一覧 | 期間・薬剤・作業者・散布場所で検索。防除記録由来と手動入力を区別表示 |
+| 農薬使用台帳 | 期間指定で使用量・倍率・散布場所を集計（薬剤別集計つき） |
+| 出力 | CSV / Excel（.xlsx）/ PDF（印刷）— 農薬マスター・使用履歴・防除記録・使用台帳 |
+| Excel一括取込 | 既存台帳（.xlsx / .xls）をシート「農薬リスト」から一括登録 |
 
-### 1-2. 構成
+### 自動計算
 
-```
-ブラウザ（HTML/CSS/JS）
-      │  supabase-js（メール認証 + REST）
-      ▼
-Supabase ─ PostgreSQL
-   ├ auth.users           … メール／パスワード
-   ├ pesticide_master     … 農薬在庫マスター（容器単位）
-   ├ pesticide_usage      … 使用履歴
-   ├ pesticide_audit_log  … 監査ログ（トリガー専用）
-   └ v_inventory / v_usage / v_dashboard / v_alerts … 画面用ビュー
-```
+- 投入薬量 ＝（散布液総量 ÷ 実使用倍率）× 1000（mL / g）。在庫は同じ値を kg/L に換算して減算します。
+- 使用量 ＝ 作業前重量 − 作業後重量（手動入力時）
+- 在庫量 ＝ 入荷重量 − 使用量の累計（使用履歴を日付順に並べて毎回作り直します）
 
-サーバー側のプログラムはありません。**計算・採番・状態更新はすべて PostgreSQL のトリガーとビュー**で行うため、
-画面を経由しない更新（Supabase の Table Editor での修正など）でもデータが壊れません。
+### データベース構成
 
-### 1-3. ファイル構成
-
-```
-pesticide-stock-manager-v1.0.0/
-├── index.html            画面の土台（1ページ）
-├── css/app.css           スタイル
-├── js/
-│   ├── config.js         ★ Supabase の URL と anon キーを書く（最初に編集）
-│   ├── db.js             データアクセス（Supabase）
-│   └── app.js            画面ロジック
-├── sql/
-│   ├── database_schema.sql   テーブル・トリガー・ビュー・RLS
-│   └── seed_data.sql         初期データ（農薬5件・使用履歴10件）
-├── docs/
-│   ├── SUPABASE_SETUP.md     Supabase 設定手順（画像なし・全手順）
-│   ├── VERCEL_DEPLOY.md      Vercel デプロイ手順
-│   └── database_schema.sql は sql/ を参照
-├── vercel.json           配信設定
-├── README.md             このファイル
-└── CHANGELOG.md
-```
+| テーブル | 役割 |
+| --- | --- |
+| `pesticide_master` | 農薬マスター（1容器＝1レコード、ロットID・在庫・状態） |
+| `pesticide_usage` | 使用履歴（防除記録から自動生成／手動入力） |
+| `spray_record` | 防除記録（記録番号 `SR-YYYYMMDD-001`） |
+| `spray_record_details` | 防除記録の明細（薬剤ごと、最大3行） |
+| `dilution_master` | 希釈倍率マスター（指定倍率・薬剤種類の初期値） |
+| `pesticide_audit_log` | 監査ログ（アプリからは書込不可・参照のみ） |
 
 ---
 
-## 2. インストール手順
+## 2. インストール方法
 
-### 2-1. 必要なもの
+このアプリはビルド不要です。ZIP を展開してファイルを配置するだけで動きます。
 
-- Node.js 18 以上（Vercel CLI を使う場合のみ。静的サイトなのでなくても動きます）
-- Git（Vercel と GitHub を連携する場合）
-- Supabase アカウント（無料プランで可）
-- Vercel アカウント（無料プランで可）
+1. `pesticide-stock-manager-v1.1.0.zip` を展開します。
+2. フォルダ構成を確認します。
 
-### 2-2. 手元で動かす（3ステップ）
+```
+pesticide-stock-manager-v1.1.0/
+├── index.html              画面
+├── css/app.css             スタイル
+├── js/config.js            ★ Supabase の接続設定
+├── js/db.js                データアクセス
+├── js/app.js               画面ロジック
+├── js/excel.js             Excel取込・テンプレート
+├── js/exporters.js         CSV / Excel / PDF 出力
+├── assets/vendor/          SheetJS（Excelエンジン・同梱）
+├── sql/database_schema.sql テーブル・関数・ビュー・RLS
+├── sql/sample_data.sql     サンプルデータ
+├── docs/                   設定手順書
+├── vercel.json             Vercel 設定（CSP）
+└── README.md
+```
+
+3. ローカルで試すときは、フォルダ内で簡易サーバーを起動します（`file://` では動きません）。
 
 ```bash
-# 1. ZIP を展開してフォルダへ移動
-cd pesticide-stock-manager-v1.0.0
-
-# 2. そのフォルダを簡易サーバーで公開（Python がある場合）
-python3 -m http.server 5500
-
-# 3. ブラウザで開く
-#    http://localhost:5500/
+python3 -m http.server 8080
+# → http://localhost:8080
 ```
-
-> `index.html` をダブルクリックして `file://` で開くと、ブラウザの制限で
-> モジュール（js/app.js）が読み込めません。必ず上記の簡易サーバーを使ってください。
-> Node.js がある場合は `npx serve .` でも構いません。
-
-初回は「接続設定が必要です」と表示されます。次の章で Supabase を設定し、
-`js/config.js` に URL とキーを書くと画面が使えるようになります。
 
 ---
 
-## 3. Supabase 設定手順
+## 3. Supabase 設定
 
-詳しい手順は [`docs/SUPABASE_SETUP.md`](docs/SUPABASE_SETUP.md) にあります。要点だけ示します。
-
-### 3-1. プロジェクトを作る
-
-1. <https://supabase.com/> にログイン → **New project**
-2. Name に `pesticide-stock`、Region は **Northeast Asia (Tokyo)**、DB Password を控えて作成
-3. 作成完了まで 1〜2 分待つ
-
-### 3-2. テーブルを作る
-
-1. 左メニュー **SQL Editor** → **New query**
-2. `sql/database_schema.sql` の中身をすべて貼り付けて **Run**
-   → `Success. No rows returned` と出れば成功
-3. 続けてもう一度 **New query** → `sql/seed_data.sql` を貼り付けて **Run**
-   → 最後に `master_rows / usage_rows / audit_rows` と一覧が表示されます
-
-### 3-3. ログインユーザーを作る
-
-1. 左メニュー **Authentication** → **Users** → **Add user** → **Create new user**
-2. メールアドレスとパスワードを入力（**Auto Confirm User** をオンにする）
-3. 社内利用のみの場合は **Authentication** → **Providers** → **Email** で
-   **Allow new users to sign up** をオフにする（勝手に登録されないようにする）
-
-### 3-4. 接続情報を書く
-
-1. **Project Settings**（歯車）→ **API**
-2. **Project URL** と **anon public** キーをコピー
-3. `js/config.js` を開いて 2 行を書き換える
+1. [Supabase](https://supabase.com) でプロジェクトを作成します（リージョンは Tokyo 推奨）。
+2. 左メニューの **SQL Editor** を開き、`sql/database_schema.sql` の内容を貼り付けて **Run**。
+3. 続けて `sql/sample_data.sql` を貼り付けて **Run**（農薬7件・防除記録3件・使用履歴11件が入ります）。
+4. **Authentication → Users → Add user** で、ログイン用のメールアドレスとパスワードを作成します（Confirm email は任意）。
+5. **Project Settings → API** で `Project URL` と `anon public` キーをコピーし、`js/config.js` に貼ります。
 
 ```js
-export const SUPABASE_URL = 'https://abcdefghijklmnop.supabase.co';
-export const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...';
+export const SUPABASE_URL = 'https://xxxxxxxx.supabase.co';
+export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';
 ```
 
-4. ブラウザを再読み込み → ログイン画面が出れば設定完了です
+詳しい手順とつまずきやすい点は `docs/SUPABASE_SETUP.md` にまとめています。
 
-> **anon キーは公開してよいキー**です。データは Row Level Security で守られます。
-> `service_role` キーは絶対に `config.js` に書かないでください（全データを操作できてしまいます）。
+> `service_role` キーは絶対に `js/config.js` へ書かないでください（ブラウザに配布されます）。
 
 ---
 
-## 4. Vercel デプロイ手順
+## 4. Vercel デプロイ
 
-詳しい手順は [`docs/VERCEL_DEPLOY.md`](docs/VERCEL_DEPLOY.md) にあります。
+1. [Vercel](https://vercel.com) にログインし、**Add New → Project**。
+2. このフォルダを GitHub に push するか、Vercel CLI で `vercel` を実行してアップロードします。
+3. Framework Preset は **Other**、Build Command は空欄、Output Directory は空欄のままで構いません。
+4. デプロイ後、発行された URL を開くとログイン画面が表示されます。
 
-### 4-1. GitHub 経由（おすすめ）
+`vercel.json` に CSP（Content Security Policy）を設定済みです。Supabase の URL を変えた場合は `connect-src` も合わせて変更してください。
 
-```bash
-cd pesticide-stock-manager-v1.0.0
-git init
-git add .
-git commit -m "農薬在庫管理システム v1.0.0"
-git branch -M main
-git remote add origin https://github.com/<あなたのアカウント>/pesticide-stock-manager.git
-git push -u origin main
-```
-
-1. <https://vercel.com/new> → **Import Git Repository** で上のリポジトリを選択
-2. **Framework Preset: Other**、Build Command は空欄、Output Directory は空欄のまま **Deploy**
-3. 数十秒で `https://<プロジェクト名>.vercel.app` が発行されます
-
-### 4-2. CLI 経由
-
-```bash
-npm i -g vercel
-cd pesticide-stock-manager-v1.0.0
-vercel          # 初回はログインと設定の質問に答える（すべて Enter で可）
-vercel --prod   # 本番公開
-```
-
-### 4-3. デプロイ後に必ずやること
-
-Vercel の URL を Supabase に登録します。
-
-1. Supabase → **Authentication** → **URL Configuration**
-2. **Site URL** に `https://<プロジェクト名>.vercel.app`
-3. **Redirect URLs** に `https://<プロジェクト名>.vercel.app/**` を追加して **Save**
-
-これを忘れると、確認メールのリンクやログイン後の戻り先が `localhost` のままになります。
-独自ドメインを設定した場合も、同じように追加してください。
+手順の詳細は `docs/VERCEL_DEPLOY.md` を参照してください。
 
 ---
 
 ## 5. 農薬登録方法
 
-```
-ログイン
- └─ 左メニュー「農薬登録」（スマホは上部の「農薬を登録」）
-     ├ 品名              … 必須。例：ダコニール1000
-     ├ 成分／濃度        … 例：TPN（ジクロフルアニド）40%
-     ├ 保管場所          … 例：第1倉庫 B-2棚
-     ├ 保管容器          … 例：1L ポリ容器
-     ├ 入荷年月日        … 必須。既定は今日
-     ├ 枝番              … 自動採番（入力不要）
-     ├ 有効期限          … 必須。入荷年月日以降
-     └ 入荷重量          … 必須。この値が現在在庫量の初期値
-          ↓ 「登録する」
-   ロットIDが自動採番され「ロットID「20261129-003」で登録しました」と表示
-          ↓
-   農薬一覧に「未使用」で追加される
-```
+1. 左メニューの **農薬登録**（または右上の「農薬を登録」）を開きます。
+2. 品名・成分／濃度・保管場所・保管容器・入荷年月日・有効期限・入荷重量を入力します。
+3. **登録する** を押すと、入荷年月日を基準にロットIDが自動で付きます（例：`20261201-001`、同じ日は `-002` と連番）。
 
-**ロットIDの規則**: `YYYYMMDD-001`（入荷年月日＋3桁の枝番）。
-枝番は**同じ入荷年月日の中**で 001 から連番です。同じ品名を同じ日に何度登録しても構いません。
-
-```
-2026-11-29 に3本入荷 → 20261129-001 / 20261129-002 / 20261129-003
-2026-11-30 に入荷     → 20261130-001（001 に戻る）
-```
-
-枝番は同時に登録されても重複しないよう、DB 側でロックを取って採番しています。
+- 同じ品名を同じ日に複数登録できます（容器ごとに1レコード）。
+- 重量の単位は拠点で kg / L のどちらかに統一してください。
+- 既存の台帳がある場合は、一覧画面の **Excel取込** が便利です（`docs/EXCEL_IMPORT.md`）。
 
 ---
 
-## 6. 使用履歴登録方法
+## 6. 防除記録登録方法
+
+1. 左メニューの **防除記録 → 防除記録を作成**（右上のボタンでも可）。
+2. 散布日・散布場所・ハウス名・作業者・確認者・散布液総量（L）を入力します。
+3. 使用薬剤を選ぶと、指定倍率と薬剤種類が希釈倍率マスターから自動で入ります。
+4. **実使用倍率** を入力すると、投入薬量がその場で計算されます（例：300 L ÷ 2000倍 ＝ 150 mL）。
+5. **記録して在庫を更新する** を押すと、次の処理が1つのトランザクションで実行されます。
 
 ```
-左メニュー「使用履歴入力」
- ├ ロットIDを選ぶ … 品名・現在重量・残日数が下に表示される
- ├ 使用年月日      … 既定は今日（未来日は不可）
- ├ 作業者          … 必須
- ├ 作業前重量      … 選んだロットの現在重量が自動で入る
- ├ 作業後重量      … 入力すると使用量が自動計算される
- ├ 確認者
- └ 備考            … 圃場・作物・希釈倍率など
-      ↓ 「記録する」
- 使用量 = 作業前 − 作業後 が保存され、
- そのロットの現在在庫量が「作業後重量」に更新される
+① 投入薬量の計算 → ② 使用履歴の自動生成（薬剤ごとに1件）
+→ ③ 農薬マスターの在庫減算 → ④ 監査ログの記録
 ```
 
-**入力チェック**（DB 側で強制）
-
-| 条件 | 動作 |
-|---|---|
-| 作業後重量 > 作業前重量 | 保存できない（エラー表示） |
-| 作業後重量 > 現在重量 | 保存できない |
-| 使用年月日が入荷年月日より前 | 保存できない |
-| 使用年月日が未来 | 保存できない |
-
-保存後の状態は自動で決まります。
-
-| 条件 | 状態 |
-|---|---|
-| 使用履歴なし | 未使用 |
-| 在庫 > 0 | 使用中 |
-| 在庫 = 0 | 使用済 |
-| 在庫 > 0 かつ期限超過 | 期限切れ |
-| 手動で「廃棄にする」 | 廃棄 |
+- 薬剤は最大3種類。空欄の行は登録されません。
+- 記録を **修正** すると使用履歴を作り直し、在庫を再計算します。**削除** すると在庫は元に戻ります。
+- 一覧から記録を開くと、記録書のレイアウトで確認・PDF出力できます。
 
 ---
 
-## 7. CSV 出力方法
+## 7. 使用履歴確認方法
 
-```
-左メニュー「CSV出力」
- ├ 「農薬マスター」の「CSVを保存」 … 全ロット（14列）
- └ 「使用履歴」の「CSVを保存」     … 全履歴（11列）
-      ↓
- ブラウザのダウンロードに pesticide_master_YYYYMMDD.csv が保存される
-```
-
-- 文字コードは **UTF-8（BOM付き）** なので、Excel でダブルクリックしても文字化けしません
-- カンマ・改行・引用符を含む値は自動で `"..."` に囲まれます
-- 列: 農薬マスター = ロットID／品名／成分／濃度／保管場所／保管容器／入荷年月日／枝番／有効期限／入荷重量／現在重量／状態／残日数／登録日時／更新日時
+- 左メニュー **使用履歴一覧** で、期間・薬剤・作業者・散布場所を指定して絞り込めます。
+- 行を押すと詳細（倍率・散布液量・使用前後の在庫・備考）が開きます。
+- 「防除」タグは防除記録から自動生成された履歴、「手動」タグは手入力の履歴です。
+- 防除記録由来の履歴は、防除記録側で修正・削除してください（在庫の整合が保たれます）。
 
 ---
 
-## 8. バックアップ方法
+## 8. 農薬使用台帳出力方法
 
-3 つの層で考えます。
+1. 左メニュー **農薬使用台帳** を開きます。
+2. 期間（開始・終了）を指定して **集計する**。
+3. 使用明細と薬剤別集計が表示されます。右上の **CSV / Excel / PDF（印刷）** で出力できます。
 
-### 8-1. CSV（日常・帳簿用）
+---
 
-「CSV出力」から 2 種類を保存するだけです。Excel で開いて保存・印刷できます。
-毎月など決まったタイミングで保存し、共有フォルダに置く運用を推奨します。
+## 9. CSV出力方法
 
-### 8-2. データベース全体（復元可能なバックアップ）
+- **CSV・帳票出力** 画面で、出力したい帳票の **CSV** を押します。
+- 文字コードは UTF-8（BOM付き）なので、Excel でダブルクリックしても文字化けしません。
+- ファイル名は `農薬マスター_20261201.csv` のように日付が入ります。
 
-Supabase → **Database** → **Backups** で日次バックアップの状況を確認できます（有料プラン）。
-無料プランでは `pg_dump` を手元で実行します。
+---
+
+## 10. PDF出力方法
+
+1. 対象画面（防除記録の詳細、使用台帳、CSV・帳票出力）で **PDF** ボタンを押します。
+2. 印刷用のページが生成され、ブラウザの印刷ダイアログが開きます。
+3. 印刷先で **PDF に保存** を選び、保存します（A4・横向き推奨）。
+
+防除記録は「防除用薬剤希釈倍率計算記録書」のレイアウト（記録番号・散布日・散布場所・作業者・確認者・薬剤明細・㊞欄）で出力されます。
+
+---
+
+## 11. バックアップ方法
+
+### Supabase のバックアップ
+
+1. Supabase ダッシュボード → **Database → Backups** で日次バックアップを確認できます（プランにより保持期間が異なります）。
+2. 手元に控えを残す場合は、**Database → Backups → Download** か、`pg_dump` を使います。
 
 ```bash
-# Supabase → Project Settings → Database → Connection string (URI) をコピー
-pg_dump "postgresql://postgres:<パスワード>@db.<ref>.supabase.co:5432/postgres" \
-  --no-owner --no-privileges -f backup_20261129.sql
+pg_dump "postgresql://postgres:[PASSWORD]@db.[PROJECT-REF].supabase.co:5432/postgres"   --no-owner --no-privileges -f backup_$(date +%Y%m%d).sql
 ```
 
-復元するときは、空のプロジェクトに対して:
+### 日々の控え（推奨）
 
-```bash
-psql "postgresql://postgres:<パスワード>@db.<ref>.supabase.co:5432/postgres" -f backup_20261129.sql
-```
-
-> `pg_dump` / `psql` は PostgreSQL のクライアントツールです。
-> 入っていない場合は <https://www.postgresql.org/download/> からインストールしてください。
-
-### 8-3. 変更履歴（監査）
-
-`pesticide_audit_log` テーブルに、登録・更新・削除の前後の値が自動で残ります。
-「いつ誰が在庫を書き換えたか」を追跡できるため、農薬取締法の帳簿保存の考え方に沿った確認ができます。
-
-```sql
--- 直近の変更を確認する
-select changed_at, table_name, action, record_id, after_data->>'lot_id' as lot
-from pesticide_audit_log
-order by id desc
-limit 50;
-```
+**CSV・帳票出力 → まとめて Excel 出力** で、農薬マスター・使用履歴・防除記録・使用台帳を1ファイルに保存できます。月次で保存しておくと、監査対応の証跡になります。
 
 ---
 
-## 9. トラブルシューティング
+## 12. トラブルシューティング
 
-### 「接続設定が必要です」と出る
-`js/config.js` の `SUPABASE_URL` / `SUPABASE_ANON_KEY` が初期値（`YOUR-PROJECT-REF`）のままです。実際の値に書き換えてください。
-
-### 画面が真っ白になる
-- `file://` で開いていませんか。`python3 -m http.server` などの簡易サーバー経由で開いてください
-- ブラウザの開発者ツール（F12）→ Console に赤いエラーが出ていないか確認
-- `js/config.js` に余計な引用符や改行が入っていないか確認
-
-### ログインできない
-- Supabase → **Authentication** → **Users** にユーザーが存在するか
-- **Auto Confirm User** をオンにせずに作成した場合、メール確認が済むまでログインできません
-- パスワードを忘れた場合は Users の該当ユーザー → **Reset password**、または削除して作り直す
-
-### 「relation "v_inventory" does not exist」と出る
-`sql/database_schema.sql` が実行されていません。SQL Editor で実行してください。
-実行済みなのに出る場合は、Supabase → **Project Settings** → **API** → **Reload schema cache** を押します。
-
-### 「new row violates row-level security policy」と出る
-ログインしていない、または RLS のポリシーが未作成です。`database_schema.sql` の
-Row Level Security の章を再実行してください。
-
-### 在庫が更新されない
-- 使用履歴の保存後に一覧を再読み込みしてください
-- `pesticide_usage` のトリガー `trg_usage_recalc` が存在するか確認:
-
-```sql
-select tgname from pg_trigger where tgrelid = 'public.pesticide_usage'::regclass;
-```
-
-### 期限の色がおかしい／日付が1日ずれる
-DB は UTC で動くため、日付判定は `public.today_jst()`（Asia/Tokyo）を使っています。
-スキーマを古い版で実行した場合は、`database_schema.sql` を再実行してください。
-
-### 使用日を「今日」にしたら「未来の日付」と怒られる
-上記と同じ理由です。`today_jst()` が入った版のスキーマを適用してください。
-
-### CSV が文字化けする
-本アプリは UTF-8（BOM付き）で出力します。Excel で開いて文字化けする場合は、
-Excel の「データ」→「テキストファイル」から UTF-8 を指定して読み込んでください。
-
-### Vercel で 404 になる
-- リポジトリ直下に `index.html` があるか（サブフォルダに入れていないか）
-- Vercel の **Root Directory** が空欄になっているか
-- `vercel.json` の `cleanUrls` により拡張子なしの URL になります。`/index.html` でも開けます
-
----
-
-## 付録 A. テーブル定義（要約）
-
-完全版は [`sql/database_schema.sql`](sql/database_schema.sql) を参照してください。
-
-**pesticide_master**
-
-| 列 | 型 | 説明 |
-|---|---|---|
-| id | uuid PK | |
-| product_name | text | 品名 |
-| ingredient | text | 成分／濃度 |
-| storage_location | text | 保管場所 |
-| container_type | text | 保管容器 |
-| arrival_date | date | 入荷年月日 |
-| arrival_seq | int | 枝番（自動） |
-| lot_id | text UNIQUE | ロットID（自動） |
-| expiry_date | date | 有効期限 |
-| initial_weight | numeric(12,3) | 入荷重量 |
-| current_weight | numeric(12,3) | 現在重量（自動） |
-| status | enum | 未使用／使用中／使用済／期限切れ／廃棄 |
-| created_at / updated_at | timestamptz | 自動 |
-| created_by / updated_by | uuid | 実行者（自動） |
-
-**pesticide_usage**
-
-| 列 | 型 | 説明 |
-|---|---|---|
-| id | uuid PK | |
-| pesticide_id | uuid FK | 農薬マスター |
-| usage_date | date | 使用年月日 |
-| worker | text | 作業者 |
-| checker | text | 確認者 |
-| weight_before | numeric(12,3) | 作業前重量 |
-| weight_after | numeric(12,3) | 作業後重量 |
-| used_weight | numeric(12,3) 生成列 | 使用量（自動・改ざん不可） |
-| remarks | text | 備考 |
-| created_at | timestamptz | 自動 |
-| created_by | uuid | 実行者（自動） |
-
-## 付録 B. セキュリティの考え方
-
-- 認証は Supabase Auth（メール／パスワード）。セッションはブラウザに保存され、自動更新されます
-- すべてのテーブルで Row Level Security を有効化。**ログイン済みユーザーのみ**読み書きできます
-- 未ログイン（anon）はテーブル権限自体を剥奪しています
-- 監査ログは書き込みポリシーを作らず、トリガー（SECURITY DEFINER）だけが記録します
-- 採番・計算・状態判定は DB 側にあるため、画面を改造してもデータの整合性は崩れません
-- `service_role` キーはフロントエンドに置かないでください
-
----
-
-## 付録 C. バージョン
-
-v1.0.0（初版）。変更履歴は [`CHANGELOG.md`](CHANGELOG.md) を参照してください。
-
-
----
-
-## Excel一括取込（v1.1 で追加）
-
-既存の農薬台帳（Excel）をまとめて登録できます。画面右上の **「Excel取込」**（農薬登録ボタンの左隣）から実行します。
-
-| 項目 | 内容 |
+| 症状 | 対処 |
 | --- | --- |
-| 対応形式 | `.xlsx` / `.xls` |
-| 対象シート | `農薬リスト`（この名前のシートだけを読みます） |
-| 見出し行 | 4行目（1〜3行目はタイトル・説明で自由） |
-| 読込開始行 | 5行目 |
-| プレビュー | 取込前に全行を一覧表示（エラー行は赤・理由つき） |
-| エラー行 | スキップして残りを登録。結果画面に理由を表示 |
+| 「接続設定が必要です」と出る | `js/config.js` の URL と anon キーを確認してください。 |
+| ログインできない | Supabase の Authentication → Users にユーザーがいるか、パスワードが6文字以上かを確認。 |
+| 「この操作を行う権限がありません（RLS）」 | `database_schema.sql` を最後まで実行したか確認してください（RLS ポリシーが未作成）。 |
+| 「在庫量が不足しています」 | 投入薬量が現在の在庫量を超えています。実使用倍率か棚卸重量を確認してください。 |
+| 防除記録が保存できない（薬剤エラー） | 使用薬剤・実使用倍率（0より大きい値）が入力されているか確認してください。 |
+| 在庫が合わない | 農薬一覧でロットを開き、使用履歴を確認。手動入力の使用量を修正すると自動で再計算されます。 |
+| Excel取込でシートが見つからない | シート名を「農薬リスト」にしてください（4行目が見出し、5行目からデータ）。 |
+| Excel取込でロットIDが重複する | 同じ台帳を二重に取り込んでいないか確認。既存取込分がある場合は連番の続きから採番されます。 |
+| CSV の文字が化ける | 本アプリの CSV は BOM 付き UTF-8 です。Excel の「データ → テキストから」でも開けます。 |
+| PDF がうまく改ページされない | 印刷ダイアログで A4・横向き・余白「標準」を選んでください。 |
 
-### 列の対応
+---
 
-| Excel の見出し | 登録先 | 必須 |
-| --- | --- | --- |
-| 農薬名 | product_name | ○ |
-| 有効成分 | ingredient | |
-| 所在① ＋ 所在② ＋ 所在③ | storage_location（半角スペースで連結） | |
-| 単位 | container_type | |
-| 購入年月日 | arrival_date | ○ |
-| 有効期限 | expiry_date | ○ |
-| 購入時重量 | initial_weight | ○ |
-| 棚卸時重量 | current_weight | 空欄なら購入時重量 |
+## ライセンス・同梱物
 
-見出しは `品名` `入荷年月日` `購入時重量` などの表記揺れも自動で認識します（NFKC 正規化・空白除去）。日付は `2026/4/1`・`2026-04-01`・Excel の日付セル・シリアル値に対応しています。
-
-### 自動生成
-
-- **lot_id** … `LOT-YYYYMMDD-0001`（入荷日ごとの連番。既存取込分があれば続きの番号）
-- **arrival_seq** … 上記の連番と同じ値
-- **status** … 棚卸時重量 > 0 → `未使用` ／ = 0 → `使用済`
-
-### 既存 DB を使っている場合
-
-取込はロットIDの形式が増えるため、**先に `sql/migration_v1.1.sql` を実行**してください（未実行だと「データベースの更新が必要です」と表示されます）。新規構築の場合は `database_schema.sql` だけで足り、マイグレーションは不要です。
-
-### テンプレート
-
-取込画面の **「テンプレートを保存」** から `農薬取込テンプレート.xlsx` をダウンロードできます（`農薬リスト` ＋ `記入例` の2シート）。
+- 同梱の `assets/vendor/xlsx.full.min.js` は SheetJS Community Edition 0.20.3（Apache License 2.0）です。
+- 外部フォント・外部 API には依存しません。

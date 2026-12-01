@@ -2,7 +2,8 @@
  * データアクセス層（Supabase）
  *
  * 画面側（app.js）はこのモジュールだけを呼ぶ。
- * DB のビュー・トリガーが計算を担うので、ここでは「取る・入れる」に徹する。
+ * 在庫の再計算・使用履歴の自動生成は DB 側のトリガーと関数が担うので、
+ * ここでは「取る・入れる・関数を呼ぶ」に徹する。
  */
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, LOW_STOCK_RATIO } from './config.js';
@@ -28,12 +29,15 @@ const MESSAGES = [
   [/rate limit|too many requests/i, '試行回数が多すぎます。少し待ってから再度お試しください。'],
   [/JWT expired|invalid_grant/i, 'ログインの有効期限が切れました。再度ログインしてください。'],
   [/row-level security|permission denied/i, 'この操作を行う権限がありません（RLS）。'],
-  [/duplicate key value.*lot_id/i, 'ロットIDが重複しました。もう一度保存してください。'],
-  [/chk_weight_order|weight.*上回/i, '作業後重量が作業前重量を上回っています。'],
-  [/未来の日付/i, '使用年月日に未来の日付は指定できません。'],
+  [/在庫量が不足しています/i, '在庫量が不足しています。棚卸重量か投入薬量を確認してください。'],
+  [/散布日に未来の日付/i, '散布日に未来の日付は指定できません。'],
+  [/使用年月日に未来の日付/i, '使用年月日に未来の日付は指定できません。'],
   [/入荷年月日より前/i, '使用年月日が入荷年月日より前です。'],
+  [/薬剤は3種類まで/i, '薬剤は3種類までです。'],
+  [/duplicate key value.*lot_id/i, 'ロットIDが重複しました。もう一度保存してください。'],
+  [/duplicate key value.*record_no/i, '記録番号が重複しました。もう一度保存してください。'],
+  [/chk_usage_after|chk_usage_used/i, '使用量が在庫量を超えています。'],
   [/Failed to fetch|NetworkError|fetch failed/i, '通信に失敗しました。ネットワーク接続と Supabase の URL を確認してください。'],
-  [/chk_lot_id_format|chk_arrival_seq/i, 'データベースの更新が必要です。sql/migration_v1.1.sql を実行してから、もう一度お試しください。'],
 ];
 
 export function toMessage(error) {
@@ -49,6 +53,8 @@ function unwrap({ data, error }) {
   if (error) throw new Error(toMessage(error));
   return data;
 }
+
+const rows = (res) => unwrap(res) || [];
 
 /* ------------------------------------------------------------------ 認証 */
 export async function getSession() {
@@ -80,18 +86,21 @@ export async function signOut() {
   await supabase.auth.signOut();
 }
 
-/* ------------------------------------------------------------------ 読み取り */
+/* ------------------------------------------------------------------ 参照 */
 export async function fetchDashboard() {
-  const [metrics, alerts, recent] = await Promise.all([
+  const [metrics, alerts, sprays, recent] = await Promise.all([
     supabase.from('v_dashboard').select('*').single().then(unwrap),
-    supabase.from('v_alerts').select('*').order('expiry_date', { ascending: true }).then(unwrap),
+    supabase.from('v_alerts').select('*').order('days_left', { ascending: true }).then(rows),
+    supabase.from('v_spray_record')
+      .select('id, record_no, spray_date, field_name, house_name, worker, checker, total_spray_volume_l, product_names, detail_count')
+      .order('spray_date', { ascending: false }).limit(5).then(rows),
     supabase.from('v_usage')
-      .select('id, usage_date, lot_id, product_name, worker, used_weight, stock_weight')
+      .select('id, usage_date, lot_id, product_name, worker, field_name, used_weight, stock_after')
       .order('usage_date', { ascending: false })
       .order('created_at', { ascending: false })
-      .limit(6).then(unwrap),
+      .limit(5).then(rows),
   ]);
-  return { metrics, alerts: alerts || [], recent: recent || [] };
+  return { metrics, alerts, sprays, recent };
 }
 
 export async function fetchInventory({ product = '', lot = '', location = '', status = '', level = '' } = {}) {
@@ -106,26 +115,42 @@ export async function fetchInventory({ product = '', lot = '', location = '', st
   if (level === 'd180') query = query.gte('days_left', 0).lte('days_left', 180);
   if (level === 'ok') query = query.gt('days_left', 180);
   if (level === 'low') query = query.eq('is_low_stock', true);
-  return unwrap(await query);
+  return rows(query);
 }
 
 export async function fetchLot(id) {
   const lot = unwrap(await supabase.from('v_inventory').select('*').eq('id', id).single());
-  const usages = unwrap(await supabase.from('v_usage')
-    .select('*').eq('pesticide_id', id)
-    .order('usage_date', { ascending: false })
-    .order('created_at', { ascending: false }));
-  return { lot, usages: usages || [] };
+  const usages = await fetchUsage({ lot: id });
+  return { lot, usages };
 }
 
 export async function fetchLotsForUsage() {
-  return unwrap(await supabase.from('v_inventory')
-    .select('id, lot_id, product_name, current_weight, initial_weight, expiry_date, days_left, status')
+  return rows(supabase.from('v_inventory')
+    .select('id, lot_id, product_name, current_weight, initial_weight, expiry_date, days_left, status, chemical_type:ingredient')
     .neq('status', '廃棄')
     .order('expiry_date', { ascending: true }));
 }
 
-export async function fetchUsage({ from = '', to = '', worker = '', product = '' } = {}) {
+export async function fetchDilutions() {
+  return rows(supabase.from('dilution_master').select('*').order('product_name'));
+}
+
+export async function fetchSprayRecords({ from = '', to = '', worker = '', field = '' } = {}) {
+  let query = supabase.from('v_spray_record').select('*').order('spray_date', { ascending: false }).order('record_no', { ascending: false });
+  if (from) query = query.gte('spray_date', from);
+  if (to) query = query.lte('spray_date', to);
+  if (worker) query = query.ilike('worker', `%${worker}%`);
+  if (field) query = query.ilike('field_name', `%${field}%`);
+  return rows(query);
+}
+
+export async function fetchSprayRecord(id) {
+  const record = unwrap(await supabase.from('v_spray_record').select('*').eq('id', id).single());
+  const details = rows(supabase.from('v_spray_detail').select('*').eq('spray_record_id', id).order('sort_order'));
+  return { record, details };
+}
+
+export async function fetchUsage({ from = '', to = '', worker = '', product = '', field = '', lot = '' } = {}) {
   let query = supabase.from('v_usage').select('*')
     .order('usage_date', { ascending: false })
     .order('created_at', { ascending: false });
@@ -133,15 +158,25 @@ export async function fetchUsage({ from = '', to = '', worker = '', product = ''
   if (to) query = query.lte('usage_date', to);
   if (worker) query = query.ilike('worker', `%${worker}%`);
   if (product) query = query.ilike('product_name', `%${product}%`);
-  return unwrap(await query);
+  if (field) query = query.ilike('field_name', `%${field}%`);
+  if (lot) query = query.eq('pesticide_id', lot);
+  return rows(query);
 }
 
-export async function fetchAllForExport() {
-  const [master, usage] = await Promise.all([
-    supabase.from('v_inventory').select('*').order('expiry_date', { ascending: true }).then(unwrap),
-    supabase.from('v_usage').select('*').order('usage_date', { ascending: false }).then(unwrap),
-  ]);
-  return { master: master || [], usage: usage || [] };
+export async function fetchLedger({ from = '', to = '', product = '', worker = '', field = '' } = {}) {
+  let query = supabase.from('v_ledger').select('*').order('usage_date', { ascending: true }).order('created_at', { ascending: true });
+  if (from) query = query.gte('usage_date', from);
+  if (to) query = query.lte('usage_date', to);
+  if (product) query = query.ilike('product_name', `%${product}%`);
+  if (worker) query = query.ilike('worker', `%${worker}%`);
+  if (field) query = query.ilike('field_name', `%${field}%`);
+  return rows(query);
+}
+
+export async function fetchAudit(limit = 20) {
+  return rows(supabase.from('pesticide_audit_log')
+    .select('id, table_name, record_id, action, changed_at')
+    .order('changed_at', { ascending: false }).limit(limit));
 }
 
 /* ------------------------------------------------------------------ 書き込み */
@@ -150,33 +185,54 @@ export async function createPesticide(payload) {
     .select('id, lot_id, product_name, current_weight, status').single());
 }
 
-export async function createUsage(payload) {
-  return unwrap(await supabase.from('pesticide_usage').insert(payload)
-    .select('id, used_weight, weight_after').single());
-}
-
-export async function updateUsage(id, payload) {
-  return unwrap(await supabase.from('pesticide_usage').update(payload).eq('id', id)
-    .select('id, used_weight, weight_after').single());
-}
-
 export async function setLotStatus(id, status) {
   return unwrap(await supabase.from('pesticide_master').update({ status }).eq('id', id)
     .select('id, status').single());
 }
 
+export async function createUsage(payload) {
+  return unwrap(await supabase.from('pesticide_usage').insert({ ...payload, source: 'manual' })
+    .select('id, used_weight, stock_after, lot_id').single());
+}
+
+export async function updateUsage(id, payload) {
+  return unwrap(await supabase.from('pesticide_usage').update(payload).eq('id', id)
+    .select('id, used_weight, stock_after').single());
+}
+
+export async function deleteUsage(id) {
+  const { error } = await supabase.from('pesticide_usage').delete().eq('id', id);
+  if (error) throw new Error(toMessage(error));
+}
+
+/* 防除記録（DB 関数で ①投入薬量 → ②使用履歴 → ③在庫 → ④監査 を1トランザクションで実行） */
+export async function saveSprayRecord(header, details) {
+  const { data, error } = await supabase.rpc('save_spray_record', {
+    p_header: header,
+    p_details: details,
+  });
+  if (error) throw new Error(toMessage(error));
+  return data;
+}
+
+export async function deleteSprayRecord(id) {
+  const { data, error } = await supabase.rpc('delete_spray_record', { p_id: id });
+  if (error) throw new Error(toMessage(error));
+  return data;
+}
 
 /* ------------------------------------------------------------ Excel一括取込 */
-/** 入荷日ごとの既存ロット連番（LOT-YYYYMMDD-####）の最大値。 */
+/** 入荷日ごとの既存ロット連番（YYYYMMDD-###）の最大値。 */
 export async function fetchLotSeqMap(dates) {
   const map = {};
   await Promise.all(dates.map(async (date) => {
-    const prefix = `LOT-${date.replace(/-/g, '')}-`;
-    const rows = unwrap(await supabase
-      .from('pesticide_master')
+    const prefix = `${date.replace(/-/g, '')}-`;
+    if (/^LOT-/.test(prefix)) return;
+    const list = await rows(supabase.from('pesticide_master')
       .select('arrival_seq')
-      .like('lot_id', `${prefix}%`));
-    map[date] = (rows || []).reduce((max, row) => Math.max(max, Number(row.arrival_seq) || 0), 0);
+      .gte('lot_id', `${prefix}000`)
+      .lte('lot_id', `${prefix}999`));
+    map[date] = list.reduce((max, row) => Math.max(max, Number(row.arrival_seq) || 0), 0);
   }));
   return map;
 }
@@ -185,26 +241,21 @@ export async function fetchLotSeqMap(dates) {
  * まとめて登録する。塊単位で失敗した場合は1件ずつ切り分け、
  * 受け付けられなかった行だけを failed として返す（エラー行はスキップ）。
  */
-export async function createPesticidesBulk(rows) {
+export async function createPesticidesBulk(list) {
   const done = [];
   const failed = [];
   const CHUNK = 40;
-  for (let i = 0; i < rows.length; i += CHUNK) {
-    const chunk = rows.slice(i, i + CHUNK);
-    const { data, error } = await supabase
-      .from('pesticide_master')
-      .insert(chunk)
+  for (let i = 0; i < list.length; i += CHUNK) {
+    const chunk = list.slice(i, i + CHUNK);
+    const { data, error } = await supabase.from('pesticide_master').insert(chunk)
       .select('id, lot_id, product_name');
     if (!error) {
       done.push(...(data || []));
       continue;
     }
     for (const row of chunk) {
-      const single = await supabase
-        .from('pesticide_master')
-        .insert(row)
-        .select('id, lot_id, product_name')
-        .single();
+      const single = await supabase.from('pesticide_master').insert(row)
+        .select('id, lot_id, product_name').single();
       if (single.error) failed.push({ row, message: toMessage(single.error) });
       else done.push(single.data);
     }
