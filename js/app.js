@@ -1,9 +1,10 @@
 /**
- * 農薬在庫管理システム v1.1.1 — 画面ロジック
+ * 農薬在庫管理システム v1.2.0 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, DOSE_FACTOR, WEIGHT_UNIT } from './config.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
+import * as backup from './backup.js';
 
 /* ---------------------------------------------------------------- 共通 */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -20,6 +21,7 @@ const TITLES = {
   'usage-new': ['使用履歴の入力', '手作業で使用量を記録'],
   ledger: ['農薬使用台帳', '期間で集計する使用実績'],
   export: ['CSV・帳票出力', 'CSV / Excel / PDF'],
+  admin: ['バックアップ・復旧', '自動バックアップと管理'],
 };
 
 const state = { session: null, route: 'dashboard', params: {}, renderId: 0, cache: {} };
@@ -91,6 +93,47 @@ $('#modalClose').addEventListener('click', closeModal);
 $('#modal').addEventListener('click', (event) => { if (event.target.id === 'modal') closeModal(); });
 document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeModal(); });
 
+/* ---------------------------------------------------------------- バックアップ */
+let sessionBackedUp = false;
+
+/** 失敗しても操作を止めない自動バックアップ */
+function autoBackup(trigger, kind = 'auto') {
+  return backup.auto(trigger, kind);
+}
+
+const fmtBytes = (bytes) => {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(2)} MB`;
+};
+
+const fmtDateTime = (value) => {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '—';
+  // 端末のタイムゾーンに関係なく日本時間で表示する
+  try {
+    const parts = new Intl.DateTimeFormat('ja-JP', {
+      timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hour12: false,
+    }).formatToParts(d);
+    const get = (type) => (parts.find((x) => x.type === type) || {}).value || '';
+    return `${get('year')}/${get('month')}/${get('day')} ${get('hour')}:${get('minute')}`;
+  } catch (_) {
+    return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+};
+
+const COUNT_LABEL = {
+  pesticide_master: '農薬マスター',
+  pesticide_usage: '使用履歴',
+  spray_record: '防除記録',
+  spray_record_details: '防除記録の明細',
+  dilution_master: '希釈倍率マスター',
+  app_users: '利用者',
+};
+
 /* ---------------------------------------------------------------- 認証 */
 let authMode = 'signin';
 
@@ -144,6 +187,7 @@ $('#authForm').addEventListener('submit', async (event) => {
 });
 
 $('#signOutBtn').addEventListener('click', async () => {
+  try { await backup.create('logout', 'auto', 'ログアウト時の自動バックアップ'); } catch (_) { /* 失敗しても継続 */ }
   await db.signOut();
   location.hash = '';
   location.reload();
@@ -157,6 +201,12 @@ function showApp(session) {
   $('#app').hidden = false;
   $('#railEmail').textContent = session?.user?.email || '—';
   if (!location.hash) location.hash = '#/dashboard';
+
+  if (!sessionBackedUp) {
+    sessionBackedUp = true;
+    autoBackup('login').then(() => backup.ensurePeriodic());
+  }
+
   route();
 }
 
@@ -183,6 +233,7 @@ const ROUTES = {
   'usage-new': (root, params, id) => viewUsageNew(root, params, id),
   ledger: (root, params, id) => viewLedger(root, params, id),
   export: (root, params, id) => viewExport(root, params, id),
+  admin: (root, params, id) => viewAdmin(root, params, id),
 };
 
 async function route() {
@@ -323,6 +374,14 @@ async function viewDashboard() {
       </section>
     </div>
 
+    <section class="card" id="backupStatusCard">
+      <div class="card-head">
+        <h3>バックアップの状況</h3>
+        <a href="#/admin">バックアップ管理</a>
+      </div>
+      <div class="bk-status" id="bkStatus"><span class="muted">読み込んでいます…</span></div>
+    </section>
+
     <section class="card legend-card">
       <div class="card-head"><h3>期限の色分け</h3><span class="hint">一覧・アラート共通</span></div>
       <div class="legend">
@@ -333,6 +392,22 @@ async function viewDashboard() {
       </div>
     </section>
   `;
+
+  backup.status().then((s) => {
+    const el = $('#bkStatus');
+    if (!el) return;
+    el.innerHTML = `
+      <div><span>最終バックアップ</span><b>${fmtDateTime(s.last_backup_at)}</b><em>${esc(s.last_backup_name || '—')}</em></div>
+      <div><span>バックアップ件数</span><b>${s.backup_count}<em>件</em></b><em>月次 ${s.monthly_count} 件</em></div>
+      <div><span>最終復元</span><b>${fmtDateTime(s.last_restore_at)}</b><em>${s.last_restore_at ? '復元済み' : '復元履歴なし'}</em></div>
+      <div><span>バックアップ容量</span><b>${fmtBytes(s.total_size_bytes)}</b><em>100世代まで保持</em></div>
+    `;
+  }).catch(() => {
+    const el = $('#bkStatus');
+    if (el) el.innerHTML = '<span class="muted">バックアップ情報を取得できませんでした。</span>';
+  });
+
+  backup.ensurePeriodic();
 }
 
 /* ---------------------------------------------------------------- 農薬一覧 */
@@ -550,6 +625,7 @@ async function viewRegister(root, params, id) {
     button.disabled = true;
     try {
       const lot = await db.createPesticide(payload);
+      autoBackup('register');
       okEl.innerHTML = `ロットID「<strong>${esc(lot.lot_id)}</strong>」で登録しました（現在重量 ${num(lot.current_weight)}）。<a href="#/inventory">一覧で確認する</a>`;
       okEl.hidden = false;
       toast(`ロットID ${lot.lot_id} で登録しました。`);
@@ -820,6 +896,7 @@ async function viewSprayForm(root, params, id) {
     button.textContent = '保存しています…';
     try {
       const result = await db.saveSprayRecord(header, details);
+      autoBackup('spray');
       toast(`防除記録 ${result.record_no} を保存しました（使用履歴 ${result.usage_count} 件）。`);
       if (editing) {
         location.hash = '#/spray';
@@ -1125,6 +1202,7 @@ async function viewUsageNew(root, params, id) {
         usage_count: 1,
         remarks: form.remarks.value.trim(),
       });
+      autoBackup('usage');
       toast('使用履歴を記録しました。');
       okEl.innerHTML = `使用履歴を記録しました（使用量 ${num(result.used_weight)}、在庫 ${num(result.stock_after)}）。<a href="#/usage">一覧で確認する</a>`;
       okEl.hidden = false;
@@ -1554,6 +1632,7 @@ async function runImport() {
   if (errEl) errEl.hidden = true;
   try {
     const result = await db.createPesticidesBulk(payload);
+    if (result.done.length) autoBackup('register');
     imp.busy = false;
     renderImportResult(result.done, result.failed);
   } catch (err) {
@@ -1606,6 +1685,268 @@ function renderImportResult(done, failed) {
   if (done.length) toast(`${done.length}件を取り込みました。`);
 }
 
+
+/* ---------------------------------------------------------------- バックアップ管理 */
+const KIND_LABEL = {
+  auto: '操作時', daily: '日次', monthly: '月次', manual: '手動', pre_update: '更新前',
+};
+const ACTION_LABEL = { CREATE: '作成', DELETE: '削除', RESTORE: '復元', VERIFY: '検証', ROLLBACK: 'ロールバック' };
+
+async function viewAdmin(root, params, id) {
+  const [status, list, local, audits] = await Promise.all([
+    backup.status().catch(() => null),
+    backup.history(100).catch(() => []),
+    Promise.resolve(backup.localBackups()),
+    backup.auditLog(25).catch(() => []),
+  ]);
+  if (id !== state.renderId) return;
+
+  if (!status) {
+    root.innerHTML = '<div class="card empty"><strong>バックアップ情報を取得できませんでした</strong>管理者権限とデータベースの状態を確認してください。</div>';
+    return;
+  }
+
+  const isAdmin = status.is_admin === true;
+
+  root.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h2>バックアップ・復旧</h2>
+        <p>操作時・日次・月次に自動で作成します（最新100世代／月次は無期限）。復元は管理者のみ実行できます。</p>
+      </div>
+      <div class="spacer"></div>
+      <button class="btn btn-primary" type="button" data-bk="now">バックアップ作成（JSON＋Excel）</button>
+    </div>
+
+    ${isAdmin ? '' : `<div class="notice">このアカウントは閲覧のみです。復元・更新保護の操作は管理者（role=admin）でログインしてください。</div>`}
+
+    <section class="bk-cards">
+      <div class="bk-card"><span>最終バックアップ</span><b>${fmtDateTime(status.last_backup_at)}</b><em>${esc(status.last_backup_name || '—')}</em></div>
+      <div class="bk-card"><span>バックアップ件数</span><b>${status.backup_count}<em>件</em></b><em>月次 ${status.monthly_count} 件（無期限）</em></div>
+      <div class="bk-card"><span>最終復元</span><b>${fmtDateTime(status.last_restore_at)}</b><em>${status.last_restore_at ? '復元を実行済み' : '復元履歴なし'}</em></div>
+      <div class="bk-card"><span>バックアップ容量</span><b>${fmtBytes(status.total_size_bytes)}</b><em>自動削除 ${status.deleted_count} 件</em></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h3>障害時の復旧</h3><span class="hint">目標復旧時間 5分以内</span></div>
+      <div class="bk-actions">
+        <button class="btn" type="button" data-bk="prevday" ${isAdmin ? '' : 'disabled'}>前日のバックアップへ復元</button>
+        <button class="btn" type="button" data-bk="json-file" ${isAdmin ? '' : 'disabled'}>JSONファイルから復元</button>
+        <input type="file" id="bkFile" accept=".json,application/json" hidden>
+        <span class="hint">復元すると使用履歴・在庫・防除記録の集計が自動で再計算されます。</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
+      <div class="bk-update">
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.2.0" style="max-width:160px"></label>
+        <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
+        <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
+      </div>
+      <p class="hint" id="bkUpdateNote">${esc(status.last_pre_update_at ? `前回の更新前バックアップ：${fmtDateTime(status.last_pre_update_at)}` : '更新前バックアップはまだありません。')}</p>
+    </section>
+
+    <section class="card table-card">
+      <div class="card-head"><h3>バックアップ履歴</h3><span class="hint">${list.length} 件</span></div>
+      ${list.length ? `
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th>バックアップ名</th><th>種別</th><th>作成日時</th><th class="ta-r">農薬</th><th class="ta-r">使用履歴</th><th class="ta-r">防除記録</th><th class="ta-r">容量</th><th>操作</th></tr></thead>
+            <tbody>
+              ${list.map((b) => `
+                <tr>
+                  <td data-label="バックアップ名" class="mono">${esc(b.backup_name)}${b.trigger_type ? `<span class="sub-mono">${esc(b.trigger_type)}</span>` : ''}</td>
+                  <td data-label="種別"><span class="bk-kind" data-k="${esc(b.kind)}">${KIND_LABEL[b.kind] || b.kind}</span></td>
+                  <td data-label="作成日時" class="mono">${fmtDateTime(b.created_at)}</td>
+                  <td data-label="農薬" class="num">${b.master_count}</td>
+                  <td data-label="使用履歴" class="num">${b.usage_count}</td>
+                  <td data-label="防除記録" class="num">${b.spray_count}</td>
+                  <td data-label="容量" class="num">${fmtBytes(b.size_bytes)}</td>
+                  <td data-label="操作" class="bk-row-actions">
+                    <button class="btn btn-xs" type="button" data-bk="download" data-id="${esc(b.id)}">JSON</button>
+                    <button class="btn btn-xs" type="button" data-bk="excel" data-id="${esc(b.id)}">Excel</button>
+                    <button class="btn btn-xs btn-ghost" type="button" data-bk="restore" data-id="${esc(b.id)}" data-name="${esc(b.backup_name)}" ${isAdmin ? '' : 'disabled'}>復元</button>
+                  </td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>` : '<div class="empty">バックアップはまだありません。「バックアップ作成」から1件作成してください。</div>'}
+    </section>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head"><h3>ローカルバックアップ</h3><span class="hint">このブラウザに保存（${local.length}件）</span></div>
+        ${local.length ? `
+          <table class="data compact">
+            <thead><tr><th>名前</th><th>作成日時</th><th class="ta-r">農薬</th><th>操作</th></tr></thead>
+            <tbody>
+              ${local.map((m) => `
+                <tr>
+                  <td class="mono">${esc(m.name)}</td>
+                  <td class="mono">${fmtDateTime(m.created_at)}</td>
+                  <td class="num">${(m.counts && m.counts.pesticide_master) || 0}</td>
+                  <td><button class="btn btn-xs btn-ghost" type="button" data-bk="local-restore" data-name="${esc(m.name)}" ${isAdmin ? '' : 'disabled'}>復元</button></td>
+                </tr>`).join('')}
+            </tbody>
+          </table>` : '<div class="empty">このブラウザには控えがありません。</div>'}
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h3>バックアップ監査ログ</h3><span class="hint">直近25件</span></div>
+        ${audits.length ? `
+          <table class="data compact">
+            <thead><tr><th>日時</th><th>操作</th><th>実施者</th><th>IP</th></tr></thead>
+            <tbody>
+              ${audits.map((a) => `
+                <tr>
+                  <td class="mono">${fmtDateTime(a.at)}<span class="sub-mono">${esc(a.backup_name || '')}</span></td>
+                  <td><span class="bk-action" data-a="${esc(a.action)}">${ACTION_LABEL[a.action] || a.action}</span></td>
+                  <td>${esc(a.performed_email || '—')}</td>
+                  <td class="mono">${esc(a.performed_ip || '—')}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>` : '<div class="empty">監査ログはありません。</div>'}
+      </section>
+    </div>
+  `;
+
+  const fileInput = $('#bkFile', root);
+  if (fileInput) {
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = '';
+      if (file) restoreFromFile(file);
+    });
+  }
+}
+
+/** 復元前の件数比較 → 確認 → 実行 */
+async function confirmRestore({ payload, source, name }) {
+  if (!payload) { toast('バックアップの内容を取得できませんでした。', 'err'); return; }
+
+  let compared;
+  try {
+    compared = await backup.compare(payload);
+  } catch (err) {
+    toast(err.message, 'err');
+    return;
+  }
+
+  const rows = compared.rows.map((row) => `
+    <tr>
+      <td>${COUNT_LABEL[row.key] || row.key}</td>
+      <td class="num">${row.current} 件</td>
+      <td class="num">${row.target} 件</td>
+      <td class="num ${row.current === row.target ? '' : 'bk-diff'}">${row.current === row.target ? '±0' : `${row.target - row.current > 0 ? '+' : ''}${row.target - row.current}`}</td>
+    </tr>`).join('');
+
+  openModal('復元の確認', `
+    <p class="hint" style="margin-top:0">復元元：<b>${esc(name || source)}</b></p>
+    <table class="data compact bk-compare">
+      <thead><tr><th>データ</th><th class="ta-r">現在</th><th class="ta-r">バックアップ</th><th class="ta-r">差</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <p class="bk-warn">復元すると、現在のデータはバックアップ時点に置き換わります（利用者は追加のみ反映）。</p>
+    <div class="form-actions">
+      <button class="btn btn-primary" type="button" id="bkDoRestore">復元しますか？</button>
+      <button class="btn btn-ghost" type="button" data-close>中止</button>
+    </div>
+  `);
+
+  const run = $('#bkDoRestore');
+  run.addEventListener('click', async () => {
+    run.disabled = true;
+    run.textContent = '復元しています…';
+    try {
+      const result = source === 'supabase'
+        ? await backup.restoreFromId(payload.__id)
+        : await backup.restoreFromPayload(payload, source);
+      closeModal();
+      toast(`復元しました（農薬 ${result.counts_after.pesticide_master} 件／使用履歴 ${result.counts_after.pesticide_usage} 件）。`);
+      route();
+    } catch (err) {
+      run.disabled = false;
+      run.textContent = '復元しますか？';
+      toast(err.message, 'err');
+    }
+  });
+}
+
+async function restoreFromFile(file) {
+  try {
+    const text = await file.text();
+    const payload = JSON.parse(text);
+    await confirmRestore({ payload, source: `json:${file.name}`, name: file.name });
+  } catch (err) {
+    toast(`JSONを読み込めませんでした：${err.message}`, 'err');
+  }
+}
+
+document.addEventListener('click', async (event) => {
+  const trigger = event.target.closest('[data-bk]');
+  if (!trigger) return;
+  const action = trigger.dataset.bk;
+
+  if (action === 'json-file') {
+    const input = $('#bkFile');
+    if (input) input.click();
+    return;
+  }
+
+  trigger.disabled = true;
+  try {
+    if (action === 'now') {
+      const result = await backup.create('manual', 'manual', 'ワンクリックバックアップ');
+      const payload = await backup.getPayload(result.id);
+      backup.downloadJson(payload, result.name);
+      await backup.downloadBackupExcel(payload, result.name.replace(/\.json$/, '.xlsx'));
+      toast(`バックアップを作成しました（${result.name}／農薬 ${result.counts.pesticide_master} 件）。`);
+      route();
+    } else if (action === 'prevday') {
+      const result = await backup.restorePreviousDay();
+      toast(`前日のバックアップへ復元しました（農薬 ${result.counts_after.pesticide_master} 件）。`);
+      route();
+    } else if (action === 'download' || action === 'excel') {
+      const payload = await backup.getPayload(trigger.dataset.id);
+      if (!payload) throw new Error('バックアップを取得できませんでした。');
+      if (action === 'download') {
+        await backup.downloadBackupJson(trigger.dataset.id);
+      } else {
+        const { data } = await db.supabase.from('backup_history').select('backup_name').eq('id', trigger.dataset.id).single();
+        await backup.downloadBackupExcel(payload, (data?.backup_name || 'backup').replace(/\.json$/, '.xlsx'));
+      }
+    } else if (action === 'restore') {
+      const id = trigger.dataset.id;
+      const { data } = await db.supabase.from('backup_history').select('payload').eq('id', id).single();
+      await confirmRestore({ payload: { ...data.payload, __id: id }, source: 'supabase', name: trigger.dataset.name });
+    } else if (action === 'local-restore') {
+      const payload = backup.localBackupPayload(trigger.dataset.name);
+      await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
+    } else if (action === 'pre-update') {
+      const version = $('#bkVersion')?.value.trim() || '1.2.0';
+      const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
+      toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
+      route();
+    } else if (action === 'verify-update') {
+      const list = await backup.history(20);
+      const pre = list.find((b) => b.kind === 'pre_update');
+      if (!pre) throw new Error('更新前バックアップがありません。先に取得してください。');
+      const result = await backup.verifyUpdate(pre.id);
+      if (result.ok) {
+        toast('件数検証OK（農薬・使用履歴・防除記録が一致）。');
+      } else {
+        toast('件数不一致を検出したため、更新前バックアップへ自動ロールバックしました。', 'err');
+      }
+      route();
+    }
+  } catch (err) {
+    toast(err.message, 'err');
+  } finally {
+    trigger.disabled = false;
+  }
+});
+
 /* ---------------------------------------------------------------- 操作（委譲） */
 document.addEventListener('click', async (event) => {
   const importBtn = event.target.closest('[data-action="import"]');
@@ -1626,6 +1967,7 @@ document.addEventListener('click', async (event) => {
   if (retire) {
     if (!confirm('このロットを「廃棄」にします。よろしいですか？')) return;
     try {
+      await backup.create('delete_before', 'auto', '農薬マスターの状態変更前');
       await db.setLotStatus(retire.dataset.id, '廃棄');
       toast('廃棄にしました。');
       closeModal();
@@ -1650,6 +1992,7 @@ document.addEventListener('click', async (event) => {
   if (deleteSpray) {
     if (!confirm(`防除記録 ${deleteSpray.dataset.no} を削除します。使用履歴も削除され、在庫は元に戻ります。よろしいですか？`)) return;
     try {
+      await backup.create('delete_before', 'auto', '防除記録の削除前');
       await db.deleteSprayRecord(deleteSpray.dataset.id);
       toast('防除記録を削除しました。在庫を再計算しました。');
       closeModal();
@@ -1662,6 +2005,7 @@ document.addEventListener('click', async (event) => {
   if (deleteUsage) {
     if (!confirm('この使用履歴を削除します。在庫は元に戻ります。よろしいですか？')) return;
     try {
+      await backup.create('delete_before', 'auto', '使用履歴の削除前');
       await db.deleteUsage(deleteUsage.dataset.id);
       toast('使用履歴を削除しました。');
       closeModal();

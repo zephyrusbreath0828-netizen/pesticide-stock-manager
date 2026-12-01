@@ -40,7 +40,7 @@
       <h1>防除記録から、<br>在庫と使用履歴がつながる。</h1>
       <p>防除用薬剤希釈倍率計算記録書を電子化し、散布の記録から使用履歴と在庫の減算を行います。農薬取締法に基づく帳簿の考え方に沿って、誰がいつどこで何を使ったかを後から確認できます。</p>
     </div>
-    <p class="auth-meta">v1.1.1 ／ Supabase × PostgreSQL ／ Vercel</p>
+    <p class="auth-meta">v1.2.0 ／ Supabase × PostgreSQL ／ Vercel</p>
   </div>
 
   <div class="auth-main">
@@ -82,7 +82,7 @@
       <span class="auth-mark" aria-hidden="true"></span>
       <div>
         <strong>農薬在庫管理</strong>
-        <span>v1.1.1</span>
+        <span>v1.2.0</span>
       </div>
     </div>
     <nav class="rail-nav" aria-label="メニュー">
@@ -93,6 +93,7 @@
       <a href="#/usage" data-nav="usage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg><span>使用履歴一覧</span></a>
       <a href="#/ledger" data-nav="ledger"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg><span>農薬使用台帳</span></a>
       <a href="#/export" data-nav="export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg><span>CSV・帳票出力</span></a>
+      <a href="#/admin" data-nav="admin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4v6c0 4.4-3.2 7.4-8 8-4.8-.6-8-3.6-8-8V7l8-4Z"/><path d="M9 12l2 2 4-4"/></svg><span>バックアップ</span></a>
     </nav>
     <div class="rail-foot">
       <div class="rail-user"><span id="railEmail">—</span></div>
@@ -109,6 +110,7 @@
       <div class="spacer"></div>
       <a class="btn btn-sm" href="#/usage/new" data-optional="1">使用を記録</a>
       <a class="btn btn-sm" href="#/spray/new">防除記録を作成</a>
+      <button class="btn btn-sm" type="button" data-bk="now">バックアップ作成</button>
       <button class="btn btn-sm" type="button" data-action="import" data-optional="1">Excel取込</button>
       <a class="btn btn-sm btn-primary" href="#/register">農薬を登録</a>
     </header>
