@@ -6,11 +6,10 @@
  * ここでは「取る・入れる・関数を呼ぶ」に徹する。
  */
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY, LOW_STOCK_RATIO } from './config.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './env.js';
+import { LOW_STOCK_RATIO } from './config.js';
 
-export const isConfigured =
-  !!SUPABASE_URL && !!SUPABASE_ANON_KEY &&
-  !SUPABASE_URL.includes('YOUR-PROJECT') && !SUPABASE_ANON_KEY.includes('YOUR-ANON');
+export const isConfigured = !!SUPABASE_URL && !!SUPABASE_ANON_KEY;
 
 export const supabase = isConfigured
   ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -37,7 +36,7 @@ const MESSAGES = [
   [/duplicate key value.*lot_id/i, 'ロットIDが重複しました。もう一度保存してください。'],
   [/duplicate key value.*record_no/i, '記録番号が重複しました。もう一度保存してください。'],
   [/chk_usage_after|chk_usage_used/i, '使用量が在庫量を超えています。'],
-  [/Failed to fetch|NetworkError|fetch failed/i, '通信に失敗しました。ネットワーク接続と Supabase の URL を確認してください。'],
+  [/Failed to fetch|NetworkError|fetch failed|Load failed|NetworkError when attempting/i, 'データベースへ接続できません。'],
 ];
 
 export function toMessage(error) {
@@ -55,6 +54,30 @@ function unwrap({ data, error }) {
 }
 
 const rows = (res) => unwrap(res) || [];
+
+/* ------------------------------------------------------------------ 接続確認 */
+/**
+ * データベースに到達できるか確認する。
+ * 認証前でも叩ける GoTrue の health エンドポイントを使う（RLS の影響を受けない）。
+ */
+export async function ping(timeout = 8000) {
+  if (!isConfigured || !supabase) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const res = await fetch(`${SUPABASE_URL}/auth/v1/health`, {
+      method: 'GET',
+      headers: { apikey: SUPABASE_ANON_KEY, accept: 'application/json' },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    return res.ok;
+  } catch (_) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /* ------------------------------------------------------------------ 認証 */
 export async function getSession() {

@@ -13,21 +13,16 @@
 
 <div id="boot" class="boot">読み込んでいます…</div>
 
-<!-- セットアップ未完了（Supabase の接続情報が未設定） -->
-<section id="setupNotice" class="setup" hidden>
-  <div class="card" style="padding:24px 26px">
-    <h2>接続設定が必要です</h2>
-    <p><code>js/config.js</code> に Supabase の URL と anon キーを設定してから、もう一度読み込んでください。</p>
-    <pre>export const SUPABASE_URL = 'https://xxxxxxxx.supabase.co';
-export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';</pre>
-    <ol>
-      <li>Supabase でプロジェクトを作成する</li>
-      <li><code>sql/database_schema.sql</code> を SQL Editor で実行する</li>
-      <li><code>sql/sample_data.sql</code> を実行してサンプルデータを入れる</li>
-      <li>Authentication → Users でユーザーを作成する</li>
-      <li>Project Settings → API の URL と anon public キーを <code>js/config.js</code> に貼る</li>
-    </ol>
-    <p style="font-size:12px;color:var(--ink-3)">詳しい手順は <code>docs/SUPABASE_SETUP.md</code> と <code>README.md</code> に記載しています。</p>
+<!-- データベースへ接続できない場合のみ表示 -->
+<section id="connError" class="conn-error" hidden>
+  <div class="conn-card">
+    <span class="conn-mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9"/><path d="M12 8v4.5M12 16.2v.3"/></svg>
+    </span>
+    <h2>データベースへ接続できません</h2>
+    <p>通信状況を確認して、もう一度お試しください。<br>復旧しない場合はシステム管理者へ連絡してください。</p>
+    <p class="conn-detail" id="connDetail"></p>
+    <button class="btn btn-primary" id="connRetry" type="button">再試行</button>
   </div>
 </section>
 
@@ -45,7 +40,7 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';</pre>
       <h1>防除記録から、<br>在庫と使用履歴がつながる。</h1>
       <p>防除用薬剤希釈倍率計算記録書を電子化し、散布の記録から使用履歴と在庫の減算を行います。農薬取締法に基づく帳簿の考え方に沿って、誰がいつどこで何を使ったかを後から確認できます。</p>
     </div>
-    <p class="auth-meta">v1.1.0 ／ Supabase × PostgreSQL ／ Vercel</p>
+    <p class="auth-meta">v1.1.1 ／ Supabase × PostgreSQL ／ Vercel</p>
   </div>
 
   <div class="auth-main">
@@ -87,7 +82,7 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';</pre>
       <span class="auth-mark" aria-hidden="true"></span>
       <div>
         <strong>農薬在庫管理</strong>
-        <span>v1.1.0</span>
+        <span>v1.1.1</span>
       </div>
     </div>
     <nav class="rail-nav" aria-label="メニュー">

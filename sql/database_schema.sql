@@ -36,6 +36,90 @@ as $$ select (now() at time zone 'Asia/Tokyo')::date $$;
 comment on function public.today_jst() is '日本時間（Asia/Tokyo）での今日の日付';
 
 
+
+-- 列の差し替えに備えて、旧ビューを先に落とす（create or replace では列構成を変えられないため）
+drop view if exists public.v_ledger cascade;
+drop view if exists public.v_spray_detail cascade;
+drop view if exists public.v_spray_record cascade;
+drop view if exists public.v_alerts cascade;
+drop view if exists public.v_dashboard cascade;
+drop view if exists public.v_usage cascade;
+drop view if exists public.v_inventory cascade;
+
+-- ---------------------------------------------------------------------
+-- 1-B. 既存データベース（v1.0 系）との互換
+--      v1.0 のテーブルが残っている場合に、必要な列とテーブルを追加する。
+--      新規のデータベースでは何もしない（すべて if not exists）。
+-- ---------------------------------------------------------------------
+do $$
+begin
+  -- 監査ログ: table_name 列（v1.0 には無い）
+  if to_regclass('public.pesticide_audit_log') is not null then
+    alter table public.pesticide_audit_log add column if not exists table_name text not null default '';
+  end if;
+
+  -- 農薬マスター: 監査用の列
+  if to_regclass('public.pesticide_master') is not null then
+    alter table public.pesticide_master add column if not exists created_by uuid;
+    alter table public.pesticide_master add column if not exists updated_by uuid;
+    alter table public.pesticide_master add column if not exists updated_at timestamptz not null default now();
+  end if;
+
+  -- 使用履歴: v1.0 の「生成列 used_weight」を通常列に置き換え、v1.1 の列を追加
+  if to_regclass('public.pesticide_usage') is not null then
+    if exists (
+      select 1 from information_schema.columns
+       where table_schema = 'public' and table_name = 'pesticide_usage'
+         and column_name = 'used_weight' and is_generated <> 'NEVER'
+    ) then
+      alter table public.pesticide_usage drop column used_weight cascade;
+    end if;
+
+    alter table public.pesticide_usage add column if not exists used_weight numeric(12,3) not null default 0;
+    alter table public.pesticide_usage add column if not exists spray_record_id uuid;
+    alter table public.pesticide_usage add column if not exists field_name text not null default '';
+    alter table public.pesticide_usage add column if not exists lot_id text not null default '';
+    alter table public.pesticide_usage add column if not exists product_name text not null default '';
+    alter table public.pesticide_usage add column if not exists chemical_type text not null default '';
+    alter table public.pesticide_usage add column if not exists standard_dilution numeric(10,2);
+    alter table public.pesticide_usage add column if not exists actual_dilution numeric(10,2);
+    alter table public.pesticide_usage add column if not exists spray_volume_l numeric(12,2);
+    alter table public.pesticide_usage add column if not exists stock_before numeric(12,3) not null default 0;
+    alter table public.pesticide_usage add column if not exists stock_after numeric(12,3) not null default 0;
+    alter table public.pesticide_usage add column if not exists usage_count integer not null default 1;
+    alter table public.pesticide_usage add column if not exists source text not null default 'manual';
+    alter table public.pesticide_usage add column if not exists remarks text not null default '';
+
+    -- v1.0 の計量列は任意項目にする（新方式は使用量を直接持つ）
+    if exists (select 1 from information_schema.columns
+                where table_schema = 'public' and table_name = 'pesticide_usage' and column_name = 'weight_before') then
+      alter table public.pesticide_usage alter column weight_before drop not null;
+      alter table public.pesticide_usage alter column weight_before drop default;
+    end if;
+    if exists (select 1 from information_schema.columns
+                where table_schema = 'public' and table_name = 'pesticide_usage' and column_name = 'weight_after') then
+      alter table public.pesticide_usage alter column weight_after drop not null;
+      alter table public.pesticide_usage alter column weight_after drop default;
+    end if;
+
+    -- 既存行の補完（品名・ロットID・使用量）
+    update public.pesticide_usage u
+       set product_name = coalesce(nullif(u.product_name, ''), m.product_name),
+           lot_id       = coalesce(nullif(u.lot_id, ''), m.lot_id)
+      from public.pesticide_master m
+     where m.id = u.pesticide_id
+       and (u.product_name = '' or u.lot_id = '');
+
+    if exists (select 1 from information_schema.columns
+                where table_schema = 'public' and table_name = 'pesticide_usage' and column_name = 'weight_before') then
+      execute 'update public.pesticide_usage
+                  set used_weight = round(greatest(coalesce(weight_before, 0) - coalesce(weight_after, 0), 0), 3)
+                where used_weight = 0';
+    end if;
+  end if;
+end $$;
+
+
 -- ---------------------------------------------------------------------
 -- 2. テーブル
 -- ---------------------------------------------------------------------

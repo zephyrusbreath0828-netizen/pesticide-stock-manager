@@ -1,11 +1,23 @@
-# 農薬在庫管理システム v1.1.0
+# 農薬在庫管理システム v1.1.1
 
 農薬の入荷・保管・在庫・使用履歴・防除記録を一元管理する Web アプリケーションです。
-「防除用薬剤希釈倍率計算記録書」を電子化し、防除記録を保存すると **使用履歴の生成 → 在庫の減算 → 監査ログの記録** まで自動で行います。
+防除用薬剤希釈倍率計算記録書を電子化し、防除記録を保存すると **使用履歴の生成 → 在庫の減算 → 監査ログの記録** まで自動で行います。
 
 - フロントエンド：HTML / CSS / JavaScript（ビルド不要）
 - バックエンド：Supabase（PostgreSQL ＋ 認証）
 - デプロイ：Vercel（静的サイト）
+
+---
+
+## 使い方（3ステップ）
+
+1. **URL にアクセス**する
+2. **ログイン**する（管理者から配布されたメールアドレスとパスワード）
+3. **そのまま利用開始**
+
+接続先の設定はシステムに組み込み済みです。URL やキーの入力・設定ファイルの編集はありません。
+
+ログイン画面が表示されず「データベースへ接続できません」と出た場合は、通信状況を確認して **再試行** を押してください。復旧しない場合はシステム管理者へ連絡してください。
 
 ---
 
@@ -41,72 +53,7 @@
 
 ---
 
-## 2. インストール方法
-
-このアプリはビルド不要です。ZIP を展開してファイルを配置するだけで動きます。
-
-1. `pesticide-stock-manager-v1.1.0.zip` を展開します。
-2. フォルダ構成を確認します。
-
-```
-pesticide-stock-manager-v1.1.0/
-├── index.html              画面
-├── css/app.css             スタイル
-├── js/config.js            ★ Supabase の接続設定
-├── js/db.js                データアクセス
-├── js/app.js               画面ロジック
-├── js/excel.js             Excel取込・テンプレート
-├── js/exporters.js         CSV / Excel / PDF 出力
-├── assets/vendor/          SheetJS（Excelエンジン・同梱）
-├── sql/database_schema.sql テーブル・関数・ビュー・RLS
-├── sql/sample_data.sql     サンプルデータ
-├── docs/                   設定手順書
-├── vercel.json             Vercel 設定（CSP）
-└── README.md
-```
-
-3. ローカルで試すときは、フォルダ内で簡易サーバーを起動します（`file://` では動きません）。
-
-```bash
-python3 -m http.server 8080
-# → http://localhost:8080
-```
-
----
-
-## 3. Supabase 設定
-
-1. [Supabase](https://supabase.com) でプロジェクトを作成します（リージョンは Tokyo 推奨）。
-2. 左メニューの **SQL Editor** を開き、`sql/database_schema.sql` の内容を貼り付けて **Run**。
-3. 続けて `sql/sample_data.sql` を貼り付けて **Run**（農薬7件・防除記録3件・使用履歴11件が入ります）。
-4. **Authentication → Users → Add user** で、ログイン用のメールアドレスとパスワードを作成します（Confirm email は任意）。
-5. **Project Settings → API** で `Project URL` と `anon public` キーをコピーし、`js/config.js` に貼ります。
-
-```js
-export const SUPABASE_URL = 'https://xxxxxxxx.supabase.co';
-export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';
-```
-
-詳しい手順とつまずきやすい点は `docs/SUPABASE_SETUP.md` にまとめています。
-
-> `service_role` キーは絶対に `js/config.js` へ書かないでください（ブラウザに配布されます）。
-
----
-
-## 4. Vercel デプロイ
-
-1. [Vercel](https://vercel.com) にログインし、**Add New → Project**。
-2. このフォルダを GitHub に push するか、Vercel CLI で `vercel` を実行してアップロードします。
-3. Framework Preset は **Other**、Build Command は空欄、Output Directory は空欄のままで構いません。
-4. デプロイ後、発行された URL を開くとログイン画面が表示されます。
-
-`vercel.json` に CSP（Content Security Policy）を設定済みです。Supabase の URL を変えた場合は `connect-src` も合わせて変更してください。
-
-手順の詳細は `docs/VERCEL_DEPLOY.md` を参照してください。
-
----
-
-## 5. 農薬登録方法
+## 2. 農薬登録方法
 
 1. 左メニューの **農薬登録**（または右上の「農薬を登録」）を開きます。
 2. 品名・成分／濃度・保管場所・保管容器・入荷年月日・有効期限・入荷重量を入力します。
@@ -118,7 +65,7 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';
 
 ---
 
-## 6. 防除記録登録方法
+## 3. 防除記録登録方法
 
 1. 左メニューの **防除記録 → 防除記録を作成**（右上のボタンでも可）。
 2. 散布日・散布場所・ハウス名・作業者・確認者・散布液総量（L）を入力します。
@@ -137,7 +84,7 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';
 
 ---
 
-## 7. 使用履歴確認方法
+## 4. 使用履歴確認方法
 
 - 左メニュー **使用履歴一覧** で、期間・薬剤・作業者・散布場所を指定して絞り込めます。
 - 行を押すと詳細（倍率・散布液量・使用前後の在庫・備考）が開きます。
@@ -146,7 +93,7 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';
 
 ---
 
-## 8. 農薬使用台帳出力方法
+## 5. 農薬使用台帳出力方法
 
 1. 左メニュー **農薬使用台帳** を開きます。
 2. 期間（開始・終了）を指定して **集計する**。
@@ -154,7 +101,7 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';
 
 ---
 
-## 9. CSV出力方法
+## 6. CSV出力方法
 
 - **CSV・帳票出力** 画面で、出力したい帳票の **CSV** を押します。
 - 文字コードは UTF-8（BOM付き）なので、Excel でダブルクリックしても文字化けしません。
@@ -162,7 +109,7 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';
 
 ---
 
-## 10. PDF出力方法
+## 7. PDF出力方法
 
 1. 対象画面（防除記録の詳細、使用台帳、CSV・帳票出力）で **PDF** ボタンを押します。
 2. 印刷用のページが生成され、ブラウザの印刷ダイアログが開きます。
@@ -172,41 +119,49 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOi...';
 
 ---
 
-## 11. バックアップ方法
-
-### Supabase のバックアップ
-
-1. Supabase ダッシュボード → **Database → Backups** で日次バックアップを確認できます（プランにより保持期間が異なります）。
-2. 手元に控えを残す場合は、**Database → Backups → Download** か、`pg_dump` を使います。
-
-```bash
-pg_dump "postgresql://postgres:[PASSWORD]@db.[PROJECT-REF].supabase.co:5432/postgres"   --no-owner --no-privileges -f backup_$(date +%Y%m%d).sql
-```
+## 8. バックアップ方法
 
 ### 日々の控え（推奨）
 
 **CSV・帳票出力 → まとめて Excel 出力** で、農薬マスター・使用履歴・防除記録・使用台帳を1ファイルに保存できます。月次で保存しておくと、監査対応の証跡になります。
 
+### システム側のバックアップ
+
+Supabase の **Database → Backups** に日次バックアップが保存されています（保持期間はプランにより異なります）。個別のダンプ取得が必要な場合はシステム管理者へ依頼してください。
+
 ---
 
-## 12. トラブルシューティング
+## 9. トラブルシューティング
 
 | 症状 | 対処 |
 | --- | --- |
-| 「接続設定が必要です」と出る | `js/config.js` の URL と anon キーを確認してください。 |
-| ログインできない | Supabase の Authentication → Users にユーザーがいるか、パスワードが6文字以上かを確認。 |
-| 「この操作を行う権限がありません（RLS）」 | `database_schema.sql` を最後まで実行したか確認してください（RLS ポリシーが未作成）。 |
+| 「データベースへ接続できません」と出る | 通信状況を確認して **再試行**。復旧しない場合はシステム管理者へ連絡してください。 |
+| ログインできない | メールアドレスとパスワードを確認。パスワードは6文字以上。不明な場合は管理者へ。 |
 | 「在庫量が不足しています」 | 投入薬量が現在の在庫量を超えています。実使用倍率か棚卸重量を確認してください。 |
 | 防除記録が保存できない（薬剤エラー） | 使用薬剤・実使用倍率（0より大きい値）が入力されているか確認してください。 |
 | 在庫が合わない | 農薬一覧でロットを開き、使用履歴を確認。手動入力の使用量を修正すると自動で再計算されます。 |
 | Excel取込でシートが見つからない | シート名を「農薬リスト」にしてください（4行目が見出し、5行目からデータ）。 |
-| Excel取込でロットIDが重複する | 同じ台帳を二重に取り込んでいないか確認。既存取込分がある場合は連番の続きから採番されます。 |
 | CSV の文字が化ける | 本アプリの CSV は BOM 付き UTF-8 です。Excel の「データ → テキストから」でも開けます。 |
 | PDF がうまく改ページされない | 印刷ダイアログで A4・横向き・余白「標準」を選んでください。 |
 
 ---
 
-## ライセンス・同梱物
+## ファイル構成
 
-- 同梱の `assets/vendor/xlsx.full.min.js` は SheetJS Community Edition 0.20.3（Apache License 2.0）です。
-- 外部フォント・外部 API には依存しません。
+```
+pesticide-stock-manager-v1.1.1/
+├── index.html              画面
+├── css/app.css             スタイル
+├── js/env.js               接続情報（同梱・設定済み）
+├── js/config.js            アプリの設定値
+├── js/db.js                データアクセス・接続確認
+├── js/app.js               画面ロジック
+├── js/excel.js             Excel取込・テンプレート
+├── js/exporters.js         CSV / Excel / PDF 出力
+├── assets/vendor/          SheetJS（Excelエンジン・同梱）
+├── sql/                    データベース定義（導入時のみ）
+├── docs/                   管理者向け手順書
+└── vercel.json             配信設定
+```
+
+同梱の `assets/vendor/xlsx.full.min.js` は SheetJS Community Edition 0.20.3（Apache License 2.0）です。外部フォント・外部 API には依存しません。

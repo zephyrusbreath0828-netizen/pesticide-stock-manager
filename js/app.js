@@ -1,5 +1,5 @@
 /**
- * 農薬在庫管理システム v1.1.0 — 画面ロジック
+ * 農薬在庫管理システム v1.1.1 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, DOSE_FACTOR, WEIGHT_UNIT } from './config.js';
@@ -153,7 +153,7 @@ function showApp(session) {
   state.session = session;
   $('#boot').hidden = true;
   $('#auth').hidden = true;
-  $('#setupNotice').hidden = true;
+  $('#connError').hidden = true;
   $('#app').hidden = false;
   $('#railEmail').textContent = session?.user?.email || '—';
   if (!location.hash) location.hash = '#/dashboard';
@@ -1742,30 +1742,52 @@ document.addEventListener('click', async (event) => {
 });
 
 /* ---------------------------------------------------------------- 起動 */
+function showConnError(detail = '') {
+  $('#boot').hidden = true;
+  $('#auth').hidden = true;
+  $('#app').hidden = true;
+  const screen = $('#connError');
+  screen.hidden = false;
+  $('#connDetail').textContent = detail;
+}
+
+function showLogin() {
+  $('#boot').hidden = true;
+  $('#connError').hidden = true;
+  $('#app').hidden = true;
+  $('#auth').hidden = false;
+  setAuthMode('signin');
+}
+
 async function boot() {
-  if (!db.isConfigured) {
-    $('#boot').hidden = true;
-    $('#setupNotice').hidden = false;
+  $('#connError').hidden = true;
+  $('#boot').hidden = false;
+  $('#auth').hidden = true;
+
+  // 接続確認 → 到達できた場合だけログイン画面へ
+  const reachable = await db.ping();
+  if (!reachable) {
+    showConnError();
     return;
   }
 
   const session = await db.getSession();
-  if (session) {
-    showApp(session);
-  } else {
-    $('#boot').hidden = true;
-    $('#auth').hidden = false;
-    setAuthMode('signin');
-  }
-
-  db.onAuthChange((next) => {
-    if (next) showApp(next);
-    else {
-      state.session = null;
-      $('#app').hidden = true;
-      $('#auth').hidden = false;
-    }
-  });
+  if (session) showApp(session);
+  else showLogin();
 }
+
+$('#connRetry').addEventListener('click', () => {
+  $('#connDetail').textContent = '';
+  boot();
+});
+
+db.onAuthChange((next) => {
+  if (next) {
+    showApp(next);
+    return;
+  }
+  state.session = null;
+  if ($('#app') && !$('#app').hidden) showLogin();
+});
 
 boot();

@@ -125,7 +125,7 @@ export function printDocument({
       ${note ? `<p class="print-note">${esc(note)}</p>` : ''}
       <footer class="print-foot">
         <span>出力日：${dateJP()}</span>
-        <span>${esc(document.title || '農薬在庫管理システム')} ／ v1.1.0</span>
+        <span>${esc(document.title || '農薬在庫管理システム')} ／ v1.1.1</span>
       </footer>
     </div>`;
 
