@@ -3,7 +3,7 @@
  */
 
 /** アプリのバージョン（画面表示用） */
-export const APP_VERSION = '1.3.1';
+export const APP_VERSION = '1.3.2';
 
 /** 在庫不足と判定する割合（初期重量に対する現在重量）。DB 側の 0.2 と揃える。 */
 export const LOW_STOCK_RATIO = 0.2;
@@ -51,3 +51,11 @@ export const LOT_EXCLUDED_STATUSES = ['使用済', '廃棄', '期限切れ'];
 
 /** プルダウンの単位表記（在庫の重量単位に合わせる） */
 export const LOT_STOCK_UNIT = 'mL/g';
+
+/* ---------------- 防除記録の候補条件（v1.3.2） ---------------- */
+/** 表示用の条件文（画面にそのまま出す） */
+export const LOT_FILTER_TEXT = [
+  "status in ('未使用', '使用中')",
+  'current_weight > 0（在庫がある）',
+  '期限切れでない（expiry_date が今日以降）',
+];

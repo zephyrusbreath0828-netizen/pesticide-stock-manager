@@ -967,3 +967,12 @@ body.is-locked { overflow: hidden; }
 .lot-cand-empty { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .lot-cand-empty strong { display: block; font-size: 12px; color: var(--red); margin-bottom: 4px; }
 @media (max-width: 720px) { .lot-cand-cond { flex-direction: column; gap: 2px; } .lot-cand-cond > span { flex: none; } }
+
+/* ===================== v1.3.2 候補の内訳表示 ===================== */
+.lot-cand-cols { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
+.lot-cand-cols > div { display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+.lot-cand-cols span { font-size: 10px; letter-spacing: .03em; color: var(--ink-3); }
+.lot-cand-cols b { font-family: var(--mono, ui-monospace, monospace); font-size: 13px; color: var(--ink-2); }
+.lot-cand-cols b.is-error { color: var(--red); }
+@media (max-width: 900px) { .lot-cand-cols { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .lot-cand-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

@@ -1,9 +1,9 @@
 /**
- * 農薬在庫管理システム v1.3.1 — 画面ロジック
+ * 農薬在庫管理システム v1.3.2 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, DOSE_FACTOR, WEIGHT_UNIT,
-         SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE, LOT_STOCK_UNIT } from './config.js';
+         SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE, LOT_STOCK_UNIT, LOT_FILTER_TEXT } from './config.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
 
@@ -1023,21 +1023,25 @@ async function viewSpray(root, params, id) {
 
 /* ---------------------------------------------------------------- 防除記録の作成・編集 */
 async function viewSprayForm(root, params, id) {
-  const [cand, dilutions] = await Promise.all([db.fetchSprayCandidates(), db.fetchDilutions()]);
+  const [cand, dilutions] = await Promise.all([
+    db.fetchSprayCandidates(params.lot || ''),
+    db.fetchDilutions(),
+  ]);
   let editing = null;
   if (params.id) editing = await db.fetchSprayRecord(params.id);
   if (id !== state.renderId) return;
 
+  // 要件2：取得した件数をコンソールへ（取得件数 / フィルタ前 / フィルタ後）
+  console.log('[spray] 取得件数:', cand.raw, '/ フィルタ前件数:', cand.beforeFilter,
+    '/ フィルタ後件数:', cand.afterFilter, '/ lot:', cand.lotParam || '(なし)');
+  console.log('[spray] 条件:', cand.filters.join(' かつ '), '/ 除外内訳:', cand.excluded);
+  if (cand.error) console.error('[spray] 候補の取得エラー:', cand.errorRaw || cand.error);
+
   const lots = cand.rows;
-  // 在庫 0 のロットも状態が「未使用／使用中」なら候補に出す（選択不可として表示）
   const available = lots.slice();
   const stockOfLot = (lotId) => Number(available.find((l) => l.id === lotId)?.current_weight || 0);
-  console.info('[spray] 防除可能ロット数:', cand.total, '/ 状態内訳:', cand.byStatus, '/ 条件:', cand.condition);
-  if (cand.error) console.error('[spray] 候補の取得エラー:', cand.error);
-  const stockOf = stockOfLot;
-  const dilutionOf = (name) => dilutions.find((d) => d.product_name === name) || null;
-  const curStatus = editing?.record.status || '下書き';
-  const isDone = curStatus === '作業完了';
+  const today = db.todayJst();
+  const autoLot = cand.lotFromUrl ? cand.lotFromUrl.id : '';
 
   const detailRows = editing ? editing.details.map((d) => ({
     pesticide_id: d.pesticide_id,
@@ -1047,7 +1051,7 @@ async function viewSprayForm(root, params, id) {
     chemical_type: d.chemical_type,
   })) : [];
   while (detailRows.length < MAX_SPRAY_ITEMS) {
-    detailRows.push({ pesticide_id: params.lot && detailRows.length === 0 ? params.lot : '', standard_dilution: '', actual_dilution: '', usage_count: 1, chemical_type: '' });
+    detailRows.push({ pesticide_id: (autoLot || params.lot) && detailRows.length === 0 ? (autoLot || params.lot) : '', standard_dilution: '', actual_dilution: '', usage_count: 1, chemical_type: '' });
   }
 
   const rowHtml = (row, index) => `
@@ -1065,8 +1069,8 @@ async function viewSprayForm(root, params, id) {
             data-stock="${stock}" data-dil="${dilutionOf(l.product_name)?.standard_dilution_min || ''}"
             data-type="${esc(dilutionOf(l.product_name)?.chemical_type || '')}"
             data-range="${dilutionOf(l.product_name)?.standard_dilution_min ? `${dilutionOf(l.product_name).standard_dilution_min}〜${dilutionOf(l.product_name).standard_dilution_max}` : ''}"
-            ${stock > 0 ? '' : 'disabled'}
-          >${esc(label)}</option>`;
+            ${stock > 0 || l.id === autoLot ? '' : 'disabled'}
+          >${esc(label)}${l.id === autoLot ? ' ← URL指定' : ''}</option>`;
           }).join('')}
         </select>
       </td>
@@ -1149,25 +1153,64 @@ async function viewSprayForm(root, params, id) {
       <div class="lot-candidates" id="lotCand">
         <div class="lot-cand-head">
           <span>薬剤候補</span>
-          <b class="${lots.length ? '' : 'is-error'}">防除可能ロット数：${cand.total} 件</b>
-          ${cand.stockless ? `<span class="muted">（うち在庫 0：${cand.stockless} 件・選択不可）</span>` : ''}
-          <span class="spacer"></span>
-          <span class="muted">${cand.fallback ? '状態の値が想定外のため、除外状態のみで抽出しました' : ''}</span>
+          <b class="${cand.afterFilter ? '' : 'is-error'}">防除可能ロット数：${cand.afterFilter} 件</b>
+          <span class="muted">取得 ${cand.raw} 件 ／ フィルタ前 ${cand.beforeFilter} 件 ／ フィルタ後 ${cand.afterFilter} 件</span>
         </div>
-        <div class="lot-cand-cond"><span>抽出条件</span><code>${esc(cand.condition)}</code></div>
-        ${!lots.length ? `
+
+        <div class="lot-cand-cols">
+          <div><span>取得件数</span><b>${cand.raw}</b></div>
+          <div><span>フィルタ前件数</span><b>${cand.beforeFilter}</b></div>
+          <div><span>フィルタ後件数</span><b class="${cand.afterFilter ? '' : 'is-error'}">${cand.afterFilter}</b></div>
+          <div><span>除外（状態）</span><b>${cand.excluded.status}</b></div>
+          <div><span>除外（在庫0）</span><b>${cand.excluded.weight}</b></div>
+          <div><span>除外（期限切れ）</span><b>${cand.excluded.expired}</b></div>
+        </div>
+
+        <div class="lot-cand-cond"><span>現在の条件</span><code>${cand.filters.map((f) => esc(f)).join(' かつ ')}</code></div>
+        <div class="lot-cand-cond"><span>lot パラメータ</span><code>${esc(cand.lotParam || '(なし)')}</code></div>
+        ${cand.lotNote ? `<div class="lot-cand-cond"><span>URL指定</span><code class="${cand.lotOutOfCondition ? 'is-error' : ''}">${esc(cand.lotNote)}</code></div>` : ''}
+
+        ${cand.error ? `
           <div class="lot-cand-empty">
-            <strong>選択できる在庫がありません（0 件）</strong>
-            <div class="lot-cand-cond"><span>抽出条件</span><code>${esc(cand.condition)}</code></div>
-            <div class="lot-cand-cond"><span>v_inventory 全件</span><code>${cand.inventoryTotal === null ? '取得できませんでした' : `${cand.inventoryTotal} 件`}</code></div>
+            <strong>候補を取得できませんでした</strong>
+            <div class="lot-cand-cond"><span>エラー</span><code class="is-error">${esc(cand.error)}</code></div>
+            ${cand.errorRaw ? `<div class="lot-cand-cond"><span>取得エラー内容</span><code class="is-error">${esc(cand.errorRaw)}</code></div>` : ''}
+            <div class="lot-cand-cond"><span>リクエスト</span><code>${esc(cand.query.split('\n')[0])}</code></div>
+            <p class="hint">ログイン状態（セッション切れ）やビューの権限（RLS）を確認してください。</p>
+          </div>`
+        : !cand.afterFilter ? `
+          <div class="lot-cand-empty">
+            <strong>条件に合う在庫がありません（0 件）</strong>
+            <div class="lot-cand-cond"><span>v_inventory 全件</span><code>${cand.raw} 件</code></div>
             <div class="lot-cand-cond"><span>状態の内訳</span><code>${esc(Object.keys(cand.byStatus).length ? Object.entries(cand.byStatus).map(([k, v]) => `${k}:${v}`).join(' / ') : '—')}</code></div>
-            ${cand.error ? `<div class="lot-cand-cond"><span>エラー</span><code class="is-error">${esc(cand.error)}</code></div>` : ''}
-            <p class="hint">「農薬一覧」で状態が「未使用」または「使用中」の在庫があるか確認してください。</p>
+            <p class="hint">「農薬一覧」で status が「未使用」または「使用中」かつ在庫が残っているか確認してください。</p>
           </div>` : ''}
       </div>
 
       <p class="hint" style="margin-top:10px">「帳票プレビュー」は入力中の内容をそのまま帳票（A4縦）で確認できます。印刷・PDF保存ができます。</p>
       <p class="hint" id="stockHint">状態「作業完了」で保存した時だけ、在庫の減算・使用履歴の生成・使用台帳への反映を行います。</p>
+
+      <div class="debug-panel" id="sprayDebug">
+        <div class="debug-head">
+          <strong>デバッグ情報</strong>
+          <span class="muted">v1.3.2 ／ 防除記録の薬剤候補</span>
+          <span class="spacer"></span>
+          <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
+        </div>
+        <div class="debug-grid">
+          <div><span>取得件数</span><b>${cand.raw}</b></div>
+          <div><span>フィルタ前件数</span><b>${cand.beforeFilter}</b></div>
+          <div><span>フィルタ後件数</span><b class="${cand.afterFilter ? '' : 'is-error'}">${cand.afterFilter}</b></div>
+          <div><span>エラー</span><b class="${cand.error ? 'is-error' : ''}">${cand.error ? esc(cand.error) : 'なし'}</b></div>
+        </div>
+        <div class="debug-row"><span>候補取得SQL</span><code>${esc(cand.query.replace(/\n/g, ' ⏎ '))}</code></div>
+        <div class="debug-row"><span>フィルタ条件</span><code>${cand.filters.map((f) => esc(f)).join(' かつ ')}</code></div>
+        <div class="debug-row"><span>除外内訳</span><code>${esc(JSON.stringify(cand.excluded))}</code></div>
+        <div class="debug-row"><span>lot パラメータ</span><code>${esc(cand.lotParam || '(なし)')}</code></div>
+        <div class="debug-row"><span>状態の内訳</span><code>${esc(JSON.stringify(cand.byStatus))}</code></div>
+        <div class="debug-row"><span>今日（JST）</span><code>${esc(today)}</code></div>
+        ${cand.errorRaw ? `<div class="debug-row"><span>取得エラー内容</span><code class="is-error">${esc(cand.errorRaw)}</code></div>` : ''}
+      </div>
     </form>
   `;
 
@@ -2174,7 +2217,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.3.1" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.3.2" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2358,7 +2401,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.3.1';
+      const version = $('#bkVersion')?.value.trim() || '1.3.2';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();

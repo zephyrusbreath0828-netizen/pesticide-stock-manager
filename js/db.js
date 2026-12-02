@@ -8,6 +8,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './env.js';
 import { LOW_STOCK_RATIO, LOT_SELECTABLE_STATUSES, LOT_EXCLUDED_STATUSES } from './config.js';
+import { SUPABASE_URL } from './env.js';
 
 export const isConfigured = !!SUPABASE_URL && !!SUPABASE_ANON_KEY;
 
@@ -225,77 +226,136 @@ export async function fetchLot(id) {
 
 /** 抽出条件の説明（画面にそのまま出す） */
 export function describeLotCondition() {
-  return `status が ${LOT_SELECTABLE_STATUSES.map((s) => `「${s}」`).join(' または ')}`
-    + ` ／ 除外：${LOT_EXCLUDED_STATUSES.map((s) => `「${s}」`).join('・')}`;
+  return `status in ('${LOT_SELECTABLE_STATUSES.join("', '")}')`
+    + ' かつ current_weight > 0 かつ 期限切れでない'
+    + `／除外：${LOT_EXCLUDED_STATUSES.map((s) => `「${s}」`).join('・')}`;
 }
 
-const LOT_COLUMNS = 'id, lot_id, product_name, current_weight, initial_weight, '
-  + 'expiry_date, days_left, status, container_type, chemical_type:ingredient';
-
-function lotQuery() {
-  return supabase.from('v_inventory')
-    .select(LOT_COLUMNS)
-    .in('status', LOT_SELECTABLE_STATUSES)
-    .order('expiry_date', { ascending: true })
-    .order('lot_id', { ascending: true });
+/** 画面に出す条件リスト */
+export function lotFilterList() {
+  return [
+    `status in ('${LOT_SELECTABLE_STATUSES.join("', '")}')`,
+    'current_weight > 0（在庫がある）',
+    '期限切れでない（expiry_date >= 今日）',
+    `除外 status：${LOT_EXCLUDED_STATUSES.join(' / ')}`,
+  ];
 }
 
-/** 防除記録・使用履歴で選べるロット（status が 未使用 / 使用中 のみ） */
-export async function fetchLotsForUsage() {
-  return rows(lotQuery());
+/** 今日（日本時間）の YYYY-MM-DD。端末のタイムゾーンに依存しない */
+export function todayJst() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
 }
 
 /**
- * 防除記録の薬剤候補を「診断情報つき」で返す。
- * 0 件だったときに、抽出条件・全件数・状態の内訳を画面へ出せるようにする。
+ * 防除記録で選べるロットを返す。
+ *
+ * v1.3.1 まではサーバ側の .in('status', [...]) で絞っていたが、
+ * 環境によって 0 件になる（enum の比較・RLS・ビュー定義の差異）ため、
+ * v1.3.2 では v_inventory を select('*') で全件取得し、
+ * 画面側で条件を判定する方式に変更した。
+ * select('*') は列名に依存しないので、ビューの列が古くても失敗しない。
  */
-export async function fetchSprayCandidates() {
+export async function fetchSprayCandidates(lotParam = '') {
   const out = {
-    rows: [], total: 0, stockless: 0,
-    inventoryTotal: null, byStatus: {}, condition: describeLotCondition(),
-    error: null, fallback: false,
+    rows: [], raw: 0, beforeFilter: 0, afterFilter: 0,
+    excluded: { status: 0, weight: 0, expired: 0 },
+    byStatus: {}, condition: describeLotCondition(),
+    filters: lotFilterList(), query: '', lotParam: lotParam || '',
+    error: null, errorRaw: null, lotFromUrl: null, lotNote: '',
   };
 
+  out.query = `GET ${SUPABASE_URL}/rest/v1/v_inventory?select=*&limit=all`
+    + `\n-- 画面側で判定: status in ('${LOT_SELECTABLE_STATUSES.join("','")}')`
+    + ' AND current_weight > 0 AND expiry_date >= 今日';
+
+  let data = [];
   try {
-    const list = await rows(lotQuery());
-    out.rows = list;
-    out.total = list.length;
-    out.stockless = list.filter((r) => !(Number(r.current_weight) > 0)).length;
+    const res = await supabase.from('v_inventory').select('*').range(0, 4999);
+    if (res.error) {
+      out.error = toMessage(res.error);
+      out.errorRaw = [res.error.code, res.error.message, res.error.details, res.error.hint]
+        .filter(Boolean).join(' / ');
+      return out;
+    }
+    data = res.data || [];
   } catch (err) {
-    out.error = err.message || String(err);
+    out.error = toMessage(err);
+    out.errorRaw = String(err && err.message ? err.message : err);
+    return out;
   }
 
-  // 状態の内訳（診断用）と、状態違いで 0 件だった場合の救済
-  try {
-    const all = await rows(supabase.from('v_inventory').select('status, current_weight').limit(5000));
-    out.inventoryTotal = all.length;
-    all.forEach((r) => {
-      const k = r.status || '(空)';
-      out.byStatus[k] = (out.byStatus[k] || 0) + 1;
-    });
+  out.raw = data.length;
+  out.beforeFilter = data.length;
 
-    if (!out.error && out.rows.length === 0 && all.length > 0) {
-      // 状態の値が想定と違う DB でも候補が消えないようにする（除外状態だけを外す）
-      const relaxed = all
-        .filter((r) => !LOT_EXCLUDED_STATUSES.includes(r.status))
-        .map((r) => r);
-      if (relaxed.length) {
-        const again = await rows(supabase.from('v_inventory')
-          .select(LOT_COLUMNS)
-          .not('status', 'in', `(${LOT_EXCLUDED_STATUSES.join(',')})`)
-          .order('expiry_date', { ascending: true })
-          .order('lot_id', { ascending: true }));
-        if (again.length) {
-          out.rows = again;
-          out.total = again.length;
-          out.stockless = again.filter((r) => !(Number(r.current_weight) > 0)).length;
-          out.fallback = true;
+  const today = todayJst();
+  const isExpired = (row) => {
+    if (row.expiry_date) return String(row.expiry_date).slice(0, 10) < today;
+    if (row.days_left !== null && row.days_left !== undefined) return Number(row.days_left) < 0;
+    return false;
+  };
+
+  const passed = [];
+  data.forEach((row) => {
+    const st = row.status || '';
+    out.byStatus[st || '(空)'] = (out.byStatus[st || '(空)'] || 0) + 1;
+
+    if (!LOT_SELECTABLE_STATUSES.includes(st)) { out.excluded.status += 1; return; }
+    if (!(Number(row.current_weight) > 0)) { out.excluded.weight += 1; return; }
+    if (isExpired(row)) { out.excluded.expired += 1; return; }
+    passed.push(row);
+  });
+
+  passed.sort((a, b) => String(a.expiry_date || '').localeCompare(String(b.expiry_date || ''))
+    || String(a.lot_id || '').localeCompare(String(b.lot_id || '')));
+
+  out.rows = passed;
+  out.afterFilter = passed.length;
+
+  // URL の ?lot=<uuid> が候補に無い場合でも、その1件だけは表示できるようにする
+  const lotId = String(lotParam || '').trim();
+  if (lotId) {
+    const inList = passed.find((r) => r.id === lotId);
+    if (inList) {
+      out.lotFromUrl = inList;
+      out.lotNote = 'URL指定のロットを自動選択しました。';
+    } else {
+      try {
+        const one = await supabase.from('v_inventory').select('*').eq('id', lotId).maybeSingle();
+        if (one.data) {
+          const row = one.data;
+          out.rows = [row, ...passed];
+          out.afterFilter = out.rows.length;
+          out.lotFromUrl = row;
+          const why = !LOT_SELECTABLE_STATUSES.includes(row.status) ? `状態が「${row.status || '空'}」`
+            : !(Number(row.current_weight) > 0) ? '在庫が0'
+            : isExpired(row) ? '期限切れ' : '';
+          out.lotNote = why
+            ? `URL指定のロットは条件外（${why}）ですが、指定どおり候補の先頭に表示しています。`
+            : 'URL指定のロットを候補の先頭に表示しました。';
+          if (why) out.lotOutOfCondition = true;
+        } else {
+          out.lotNote = `URL指定のロット（${lotId}）が v_inventory に見つかりません。`;
         }
+      } catch (err) {
+        out.lotNote = `URL指定のロット取得に失敗：${toMessage(err)}`;
       }
     }
-  } catch (_) { /* 診断は失敗しても致命的ではない */ }
+  }
 
   return out;
+}
+
+function lotQuery() {
+  return supabase.from('v_inventory').select('*');
+}
+
+/** 防除記録・使用履歴で選べるロット（条件は fetchSprayCandidates と同一） */
+export async function fetchLotsForUsage() {
+  const res = await fetchSprayCandidates('');
+  if (res.error) throw new Error(res.error);
+  return res.rows;
 }
 
 export async function fetchDilutions() {
