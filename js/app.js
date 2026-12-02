@@ -1,11 +1,11 @@
 /**
- * 農薬在庫管理システム v1.5.1 — 画面ロジック
+ * 農薬在庫管理システム v1.5.2 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
          LOT_STOCK_UNIT, LOT_FILTER_TEXT } from './config.js';
-import { normalizeChemicalType } from './excel.js';
+import { normalizeChemicalType, parseTypeFile } from './excel.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
 
@@ -1206,7 +1206,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.5.1 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.5.2 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -2339,7 +2339,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.5.1" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.5.2" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2523,7 +2523,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.5.1';
+      const version = $('#bkVersion')?.value.trim() || '1.5.2';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -2737,7 +2737,7 @@ boot();
 
 
 /* ==================================================================
- * v1.5.1 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.5.2 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
@@ -2901,6 +2901,8 @@ async function renderTypeImportPreview() {
   TYPEIMP.match = m;
   const values = [...m.counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
   const create = m.unmatched.filter((r) => r.insertable).length;
+  const willChange = m.matched.filter((x) => typeKey(x.next) !== typeKey(x.current)).length;
+  const willStay = m.matched.length - willChange;
 
   body.innerHTML = `
     <div class="typeimp-sum">
@@ -2909,13 +2911,15 @@ async function renderTypeImportPreview() {
       <div><span>読込行</span><strong>${parsed.totalRows}<em>行</em></strong></div>
       <div><span>ロットID一致</span><strong>${m.lotHits}<em>件</em></strong></div>
       <div><span>品名＋ロット一致</span><strong>${m.nameLotHits}<em>件</em></strong></div>
+      <div class="is-lead"><span>種類更新予定</span><strong class="is-ok">${willChange}<em>件</em></strong></div>
+      <div><span>変更なし</span><strong>${willStay}<em>件</em></strong></div>
       <div><span>未一致</span><strong class="${m.unmatched.length ? 'is-error' : ''}">${m.unmatched.length}<em>件</em></strong></div>
     </div>
     <p class="typeimp-note">
       取込列：${esc(parsed.typeLabel)} ／ 見出し行：${parsed.headerRow}行目<br>
       保管場所（所在②）：${parsed.storageLabel ? esc(parsed.storageLabel) + ' を新規登録時のみ保存' : '列なし（既存行は変更しません）'}<br>
       取込値の内訳：${values.map(([v, n]) => `<b>${esc(v)}</b> ${n}件`).join(' ／ ') || '—'}<br>
-      未一致のうち新規登録できる行：<b>${create}</b>件（必須項目が揃わない行は登録しません）
+      新規登録予定：<b>${create}</b>件（未一致のうち必須項目が揃う行のみ）
     </p>
     <p class="form-error" id="typeImpErr" hidden></p>
     <div class="typeimp-actions">
