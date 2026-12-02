@@ -1,5 +1,5 @@
 /**
- * 農薬在庫管理システム v1.5.3 — 画面ロジック
+ * 農薬在庫管理システム v1.5.4 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
@@ -447,6 +447,7 @@ async function viewInventory(root, params, id) {
   if (id !== state.renderId) return;
 
   const items = filterRows(detail.rows, filters);
+  const viewWarn = detail.viewWarning;
   const acquired = error ? 0 : detail.total;
   const shown = items.length;
   const ms = Math.round(performance.now() - started);
@@ -454,6 +455,7 @@ async function viewInventory(root, params, id) {
   // 要件2: 取得件数とフィルタ後件数をコンソールへ出す
   console.log('[inventory] 取得件数:', acquired, '/ フィルタ後件数:', shown, '/ 条件:', db.describeInventoryFilters(filters));
   if (error) console.error('[inventory] 取得エラー:', error.code || '', error.message);
+  if (viewWarn) console.warn('[inventory] ビュー警告:', viewWarn);
 
   const filterChips = INV_FILTER_KEYS
     .filter((k) => String(filters[k] || '').trim() !== '')
@@ -1206,7 +1208,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.5.3 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.5.4 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -2339,7 +2341,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.5.3" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.5.4" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2523,7 +2525,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.5.3';
+      const version = $('#bkVersion')?.value.trim() || '1.5.4';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -2737,7 +2739,7 @@ boot();
 
 
 /* ==================================================================
- * v1.5.3 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.5.4 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」

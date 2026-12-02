@@ -1085,3 +1085,8 @@ body.is-locked { overflow: hidden; }
 .typeimp-diag-lines { margin: 0 10px 10px; padding: 10px; background: #0f172a; color: #d7e3f5; border-radius: 8px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.55; overflow-x: auto; }
 #typeImpDiag { padding: 0 10px; }
+
+.view-warn { margin: 0 0 14px; padding: 14px 16px; border: 1px solid #e8b7a7; background: #fdf0ec; color: #8a2d10; border-radius: 12px; }
+.view-warn strong { display: block; margin-bottom: 6px; font-size: 14px; }
+.view-warn p { margin: 0 0 6px; font-size: 12.5px; line-height: 1.6; }
+.view-warn code { padding: 1px 6px; background: rgba(0,0,0,.06); border-radius: 4px; font-size: 11.5px; }

@@ -175,14 +175,31 @@ export async function fetchInventoryDetailed(filters = {}) {
   const PAGE = 1000;
   const all = [];
   let total = null;
+  let viewWarning = null;
+  let effective = filters;
 
   for (let from = 0; ; from += PAGE) {
-    const { data, error, count } = await inventoryQuery(filters).range(from, from + PAGE - 1);
+    const { data, error, count } = await inventoryQuery(effective).range(from, from + PAGE - 1);
     if (error) {
+      const msg = error.message || '';
+      const missing = error.code === '42703' || /chemical_type.*does not exist|column .*chemical_type/i.test(msg);
+      if (missing && from === 0 && !viewWarning) {
+        // v_inventory に chemical_type が無い → 種類フィルタだけ外して一覧は表示する
+        viewWarning = {
+          missing: true, code: error.code || '', message: msg,
+          hint: 'sql/v_inventory_v1.5.4.sql を Supabase SQL Editor で実行してください。',
+        };
+        console.warn('[inventory] v_inventory.chemical_type がありません', viewWarning);
+        all.length = 0; total = null;
+        effective = { ...filters, chemical: '' };
+        from = -PAGE; // ループ先頭からやり直す
+        continue;
+      }
       const err = new Error(toMessage(error));
       err.code = error.code || '';
       err.details = error.details || '';
       err.hint = error.hint || '';
+      err.viewWarning = viewWarning;
       throw err;
     }
     if (from === 0) total = typeof count === 'number' ? count : null;
@@ -191,7 +208,7 @@ export async function fetchInventoryDetailed(filters = {}) {
     if (rowsPage.length < PAGE) break;
   }
 
-  return { rows: all, total: total === null ? all.length : total };
+  return { rows: all, total: total === null ? all.length : total, viewWarning };
 }
 
 export async function fetchInventory(filters = {}) {
@@ -499,7 +516,24 @@ export async function createPesticidesBulk(list) {
 }
 
 
-/* ------------------------------------------ v1.5.3 DBオブジェクト診断 */
+/* ------------------------------------------ v1.5.4 v_inventory 診断 */
+/**
+ * 農薬一覧ビューに chemical_type があるかを確認する（読み取りのみ）。
+ * 無い場合は SQL（sql/v_inventory_v1.5.4.sql）の実行が必要。
+ */
+export async function probeInventoryView() {
+  const { error } = await supabase.from('v_inventory').select('chemical_type').limit(1);
+  if (!error) return { ok: true };
+  const msg = error.message || String(error);
+  const missing = error.code === '42703' || /chemical_type.*does not exist|column .*chemical_type/i.test(msg);
+  console.warn('[inventory] v_inventory 診断', { ok: false, missing, code: error.code, message: msg });
+  return {
+    ok: false, missing, code: error.code || '', message: msg,
+    hint: missing ? 'sql/v_inventory_v1.5.4.sql を Supabase SQL Editor で実行してください。' : 'DB接続・権限を確認してください。',
+  };
+}
+
+/* ------------------------------------------ v1.5.4 DBオブジェクト診断 */
 /** 薬剤種類更新機能が実際に使う DB オブジェクト（これ以外は使いません）。 */
 export const TYPE_IMPORT_OBJECTS = [
   { kind: 'table', name: 'pesticide_master', note: 'SELECT(id,lot_id,product_name,chemical_type) / UPDATE(chemical_type)' },
@@ -595,7 +629,7 @@ export async function diagnoseDb(scope = 'all') {
   return { items, lines, ng, unknown, ok: ng.length === 0 };
 }
 
-/* ------------------------------------------ v1.5.3 薬剤種類の一括更新 */
+/* ------------------------------------------ v1.5.4 薬剤種類の一括更新 */
 /**
  * 薬剤種類更新の前提を「読み取りのみ」で点検する。
  * 判定に使うのは chemical_type 列の有無だけ。バージョンは参考表示。
