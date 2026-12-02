@@ -1,5 +1,5 @@
 /**
- * 農薬在庫管理システム v1.5.0 — 画面ロジック
+ * 農薬在庫管理システム v1.5.1 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
@@ -471,6 +471,7 @@ async function viewInventory(root, params, id) {
         <p class="count-line">${counts}${filterChips ? ` ／ ${filterChips}` : ''}</p>
       </div>
       <div class="spacer"></div>
+      <button class="btn" type="button" data-type-import>種類を更新</button>
       <button class="btn" type="button" data-action="import">Excel取込</button>
       <a class="btn btn-primary" href="#/register">農薬を登録</a>
     </div>
@@ -642,6 +643,7 @@ async function viewRegister(root, params, id) {
         <p>入荷した容器ごとに1件登録します。ロットIDは入荷年月日から自動で採番されます（例：${todayISO().replace(/-/g, '')}-001）。</p>
       </div>
       <div class="spacer"></div>
+      <button class="btn" type="button" data-type-import>種類を更新</button>
       <button class="btn" type="button" data-action="import">Excel取込</button>
     </div>
 
@@ -1204,7 +1206,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.5.0 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.5.1 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -2337,7 +2339,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.5.0" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.5.1" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2521,7 +2523,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.5.0';
+      const version = $('#bkVersion')?.value.trim() || '1.5.1';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -2732,3 +2734,288 @@ db.onAuthChange((next) => {
 });
 
 boot();
+
+
+/* ==================================================================
+ * v1.5.1 薬剤種類の一括更新（Excel の B列「所在②」→ chemical_type）
+ * ・更新するのは chemical_type のみ
+ * ・照合：① lot_id → ② product_name + lot_id
+ * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
+ * ================================================================== */
+const TYPEIMP = { parsed: null, match: null, result: null, busy: false };
+const LOT_NEW_RE = /^[0-9]{8}-[0-9]{3}$/;
+const LOT_OLD_RE = /^LOT-[0-9]{8}-[0-9]{4}$/;
+
+const typeKey = (v) => String(v === null || v === undefined ? '' : v)
+  .normalize('NFKC').replace(/\s+/g, '').toUpperCase();
+
+function typeImp() { return document.getElementById('typeImp'); }
+function typeImpBody() { const el = typeImp(); return el ? el.querySelector('#typeImpBody') : null; }
+
+function openTypeImport() {
+  let el = typeImp();
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'typeImp';
+    el.className = 'typeimp';
+    el.hidden = true;
+    el.innerHTML = `
+      <div class="typeimp-card" role="dialog" aria-modal="true" aria-label="薬剤種類の一括更新">
+        <div class="typeimp-head">
+          <strong>薬剤種類を Excel から更新</strong>
+          <span class="spacer"></span>
+          <button class="btn btn-sm btn-ghost" type="button" data-typeimp-close>閉じる</button>
+        </div>
+        <div class="typeimp-body" id="typeImpBody"></div>
+      </div>`;
+    el.addEventListener('click', (e) => {
+      if (e.target === el || e.target.closest('[data-typeimp-close]')) { closeTypeImport(); return; }
+      if (e.target.closest('#typeImpAgain')) { TYPEIMP.parsed = null; TYPEIMP.result = null; renderTypeImportPick(); return; }
+      if (e.target.closest('#typeImpRun')) { runTypeImport(); return; }
+      if (e.target.closest('#typeImpReload')) { window.location.reload(); }
+    });
+    el.addEventListener('change', (e) => {
+      const input = e.target.closest('#typeImpFile');
+      if (!input || !input.files || !input.files[0]) return;
+      handleTypeImportFile(input.files[0]);
+    });
+    document.body.appendChild(el);
+  }
+  el.hidden = false;
+  if (!TYPEIMP.parsed) renderTypeImportPick();
+}
+
+function closeTypeImport() {
+  const el = typeImp();
+  if (!el) return;
+  el.hidden = true;
+  TYPEIMP.parsed = null;
+  TYPEIMP.match = null;
+  TYPEIMP.result = null;
+}
+
+function renderTypeImportPick(message = '') {
+  const body = typeImpBody();
+  if (!body) return;
+  body.innerHTML = `
+    <p class="typeimp-lead">Excel の <b>B列「所在②」</b> を <b>chemical_type</b> として取り込みます。</p>
+    <ul class="typeimp-rules">
+      <li>更新するのは <b>薬剤種類だけ</b>です（現在残量・状態・使用履歴・防除記録・在庫履歴は変更しません）。</li>
+      <li>照合キー：① <b>ロットID</b> → ② <b>品名＋ロットID</b></li>
+      <li>一致すれば上書き更新、一致しなければ新規登録（必須項目が揃っている行のみ）。</li>
+      <li>「所在②」が空欄の行は <b>未分類</b> で保存します。</li>
+      <li>実行の直前に <b>バックアップ</b>を自動作成します（全行を退避）。</li>
+    </ul>
+    ${message ? `<p class="form-error">${esc(message)}</p>` : ''}
+    <div class="typeimp-actions">
+      <label class="btn btn-primary" for="typeImpFile">Excelファイルを選択</label>
+      <input type="file" id="typeImpFile" accept=".xlsx,.xls" hidden>
+    </div>`;
+}
+
+async function handleTypeImportFile(file) {
+  if (TYPEIMP.busy) return;
+  if (!/\.(xlsx|xls)$/i.test(file.name)) { renderTypeImportPick('Excel ファイル（.xlsx / .xls）を選択してください。'); return; }
+  if (file.size > 20 * 1024 * 1024) { renderTypeImportPick('ファイルサイズが20MBを超えています。'); return; }
+  const body = typeImpBody();
+  body.innerHTML = '<div class="empty">シートを読み込んでいます…</div>';
+  try {
+    const parsed = await parseTypeFile(file);
+    if (!parsed.totalRows) throw new Error('「所在②」列にデータがありません。シートと列を確認してください。');
+    TYPEIMP.parsed = parsed;
+    await renderTypeImportPreview();
+  } catch (err) {
+    renderTypeImportPick(err.message);
+  }
+}
+
+function matchTypeRows(records, lots) {
+  const byLot = new Map();
+  const byNameLot = new Map();
+  for (const l of lots) {
+    const key = typeKey(l.lot_id);
+    byLot.set(key, l);
+    byNameLot.set(`${typeKey(l.product_name)}|${key}`, l);
+  }
+  const matched = [];
+  const unmatched = [];
+  const counts = new Map();
+  for (const r of records) {
+    counts.set(r.chemical_type, (counts.get(r.chemical_type) || 0) + 1);
+    const key = typeKey(r.lot_id);
+    let row = key ? byLot.get(key) : null;
+    let how = 'lot_id';
+    if (!row && key) {
+      row = byNameLot.get(`${typeKey(r.product_name)}|${key}`) || null;
+      how = 'product_name+lot_id';
+    }
+    if (row) matched.push({ row, next: r.chemical_type, current: row.chemical_type, how, source: r });
+    else unmatched.push({ ...r, insertable: !!typeInsertPayload(r) });
+  }
+  return {
+    matched,
+    unmatched,
+    counts,
+    lotHits: matched.filter((x) => x.how === 'lot_id').length,
+    nameLotHits: matched.filter((x) => x.how !== 'lot_id').length,
+  };
+}
+
+function typeInsertPayload(r) {
+  const lot = String(r.lot_id || '').trim();
+  const isNew = LOT_NEW_RE.test(lot);
+  const isOld = LOT_OLD_RE.test(lot);
+  if (!r.product_name || (!isNew && !isOld)) return null;
+  if (!r.arrival_date || !r.expiry_date) return null;
+  if (!(Number(r.initial_weight) > 0)) return null;
+  const seq = isNew ? Number(lot.slice(-3)) : Number(lot.slice(-4));
+  return {
+    lot_id: lot,
+    arrival_seq: seq || 1,
+    status: '未使用',
+    product_name: r.product_name,
+    ingredient: r.ingredient || '',
+    chemical_type: r.chemical_type,
+    storage_location: r.storage_location || '',
+    container_type: r.container_type || '',
+    arrival_date: r.arrival_date,
+    expiry_date: r.expiry_date,
+    initial_weight: Number(r.initial_weight),
+    current_weight: Number(r.current_weight == null ? r.initial_weight : r.current_weight),
+  };
+}
+
+async function renderTypeImportPreview() {
+  const parsed = TYPEIMP.parsed;
+  const body = typeImpBody();
+  body.innerHTML = '<div class="empty">登録済みデータと照合しています…</div>';
+  let lots = [];
+  try {
+    lots = await db.fetchAllLotsForTypeImport();
+  } catch (err) {
+    renderTypeImportPick(`登録済みデータを取得できませんでした：${err.message}`);
+    return;
+  }
+  const m = matchTypeRows(parsed.records, lots);
+  TYPEIMP.match = m;
+  const values = [...m.counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const create = m.unmatched.filter((r) => r.insertable).length;
+
+  body.innerHTML = `
+    <div class="typeimp-sum">
+      <div><span>ファイル</span><strong>${esc(parsed.fileName || '')}</strong></div>
+      <div><span>シート</span><strong>${esc(parsed.sheetName)}</strong></div>
+      <div><span>読込行</span><strong>${parsed.totalRows}<em>行</em></strong></div>
+      <div><span>ロットID一致</span><strong>${m.lotHits}<em>件</em></strong></div>
+      <div><span>品名＋ロット一致</span><strong>${m.nameLotHits}<em>件</em></strong></div>
+      <div><span>未一致</span><strong class="${m.unmatched.length ? 'is-error' : ''}">${m.unmatched.length}<em>件</em></strong></div>
+    </div>
+    <p class="typeimp-note">
+      取込列：${esc(parsed.typeLabel)} ／ 見出し行：${parsed.headerRow}行目<br>
+      取込値の内訳：${values.map(([v, n]) => `<b>${esc(v)}</b> ${n}件`).join(' ／ ') || '—'}<br>
+      未一致のうち新規登録できる行：<b>${create}</b>件（必須項目が揃わない行は登録しません）
+    </p>
+    <p class="form-error" id="typeImpErr" hidden></p>
+    <div class="typeimp-actions">
+      <button class="btn btn-primary" type="button" id="typeImpRun">バックアップして実行する</button>
+      <button class="btn btn-ghost" type="button" id="typeImpAgain">別のファイルを選ぶ</button>
+    </div>`;
+}
+
+async function runTypeImport() {
+  if (TYPEIMP.busy || !TYPEIMP.parsed) return;
+  TYPEIMP.busy = true;
+  const body = typeImpBody();
+  const btn = body.querySelector('#typeImpRun');
+  if (btn) { btn.disabled = true; btn.textContent = '処理しています…'; }
+  const errEl = body.querySelector('#typeImpErr');
+  if (errEl) errEl.hidden = true;
+
+  try {
+    const snap = await db.backupBeforeTypeImport();
+    const lots = await db.fetchAllLotsForTypeImport();
+    const m = matchTypeRows(TYPEIMP.parsed.records, lots);
+
+    let updated = 0;
+    let unchanged = 0;
+    let inserted = 0;
+    const errors = [];
+    const changes = [];
+
+    for (const plan of m.matched) {
+      try {
+        if (typeKey(plan.next) === typeKey(plan.current)) { unchanged += 1; continue; }
+        await db.updateChemicalType(plan.row.id, plan.next);
+        updated += 1;
+        changes.push({ lot: plan.row.lot_id, name: plan.row.product_name, before: plan.current, after: plan.next });
+      } catch (err) {
+        errors.push({ lot: plan.row.lot_id, name: plan.row.product_name, why: err.message });
+      }
+    }
+
+    const createList = m.unmatched.filter((r) => r.insertable).map((r) => typeInsertPayload(r));
+    if (createList.length) {
+      const res = await db.createPesticidesBulk(createList);
+      inserted = (res.done || []).length;
+      (res.failed || []).forEach((f) => errors.push({ lot: f.row.lot_id, name: f.row.product_name, why: f.message }));
+    }
+
+    TYPEIMP.result = {
+      snap, updated, unchanged, inserted,
+      unmatched: m.unmatched.length,
+      notCreated: m.unmatched.filter((r) => !r.insertable).length,
+      errors, changes, fileName: TYPEIMP.parsed.fileName,
+    };
+    TYPEIMP.busy = false;
+    renderTypeImportResult();
+    toast(`薬剤種類を更新しました（種類更新 ${updated}件 / 新規登録 ${inserted}件）`);
+  } catch (err) {
+    TYPEIMP.busy = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'バックアップして実行する'; }
+    if (errEl) { errEl.textContent = err.message; errEl.hidden = false; } else { toast(err.message, 'err'); }
+  }
+}
+
+function renderTypeImportResult() {
+  const r = TYPEIMP.result;
+  const body = typeImpBody();
+  if (!r || !body) return;
+  const shown = r.changes.slice(0, 100);
+  body.innerHTML = `
+    <div class="typeimp-sum">
+      <div><span>新規登録</span><strong>${r.inserted}<em>件</em></strong></div>
+      <div><span>種類更新</span><strong style="color:var(--pine)">${r.updated}<em>件</em></strong></div>
+      <div><span>変更なし</span><strong>${r.unchanged}<em>件</em></strong></div>
+      <div><span>未一致</span><strong class="${r.unmatched ? 'is-error' : ''}">${r.unmatched}<em>件</em></strong></div>
+    </div>
+    <p class="typeimp-note">
+      バックアップID：<span class="mono">${esc(String(r.snap || ''))}</span><br>
+      現在残量・状態・使用履歴・防除記録・在庫履歴は変更していません。<br>
+      未一致 ${r.unmatched}件のうち、必須項目が揃わず登録しなかった行：${r.notCreated}件
+    </p>
+    ${shown.length ? `
+      <div class="typeimp-scroll">
+        <table class="data">
+          <thead><tr><th>ロットID</th><th>品名</th><th>更新前</th><th>更新後</th></tr></thead>
+          <tbody>${shown.map((c) => `
+            <tr><td class="mono">${esc(c.lot)}</td><td>${esc(c.name)}</td>
+            <td>${esc(c.before || '未分類')}</td><td><strong>${esc(c.after)}</strong></td></tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+      ${r.changes.length > shown.length ? `<p class="typeimp-note">更新内容は先頭100件を表示しています（全${r.changes.length}件）。</p>` : ''}` : ''}
+    ${r.errors.length ? `
+      <p class="form-error">${r.errors.length}件でエラーが発生しました。</p>
+      <ul class="typeimp-errs">${r.errors.slice(0, 20).map((e) => `<li>${esc(e.lot)} / ${esc(e.name)}：${esc(e.why)}</li>`).join('')}</ul>` : ''}
+    <div class="typeimp-actions">
+      <button class="btn btn-primary" type="button" id="typeImpReload">農薬一覧を再読み込み</button>
+      <button class="btn btn-ghost" type="button" data-typeimp-close>閉じる</button>
+    </div>`;
+}
+
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-type-import]')) {
+    e.preventDefault();
+    openTypeImport();
+  }
+});

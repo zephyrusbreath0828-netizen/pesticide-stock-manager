@@ -324,3 +324,132 @@ export function buildTemplate(XLSX) {
   XLSX.utils.book_append_sheet(wb, example, '記入例');
   return XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
 }
+
+
+/* ==================================================================
+ * v1.5.1 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
+ * ================================================================== */
+const TYPE_HEADERS = ['所在②', '所在2', '所在（2）', '所在(2)', '所在Ⅱ'];
+const LOT_HEADERS = ['ロットID', 'ロット', 'ロット番号', 'LOTID', 'LOT'];
+const NAME_HEADERS = ['農薬名', '品名', '商品名', '製品名'];
+const OPTIONAL_TYPE_FIELDS = [
+  { key: 'ingredient',     headers: ['有効成分', '成分', '有効成分名'] },
+  { key: 'storage_location', headers: ['所在①', '所在1', '所在'] },
+  { key: 'container_type', headers: ['単位', '容器', '保管容器'] },
+  { key: 'arrival_date',   headers: ['購入年月日', '入荷年月日', '購入日', '入荷日'] },
+  { key: 'expiry_date',    headers: ['有効期限', '期限', '有効期限日'] },
+  { key: 'initial_weight', headers: ['購入時重量', '入荷重量', '初期重量', '購入重量'] },
+  { key: 'current_weight', headers: ['棚卸時重量', '現在重量', '在庫重量'] },
+];
+
+/**
+ * 「所在②」の値を chemical_type に変換する。
+ * ・空欄 → 未分類
+ * ・8分類／表記ゆれ → 正規の種類名
+ * ・判別できない値（「第1倉庫」など）→ そのまま保存（切り詰め40文字）
+ */
+export function chemicalTypeFor(value) {
+  if (value === null || value === undefined) return '未分類';
+  const t = String(value).normalize('NFKC').replace(/[\s\u3000]+/g, ' ').trim();
+  if (!t) return '未分類';
+  const known = CHEMICAL_TYPE_VALUES.filter((v) => v !== '未分類');
+  const direct = known.find((v) => norm(v) === norm(t));
+  if (direct) return direct;
+  const aliased = normalizeChemicalType(t);
+  if (aliased !== '未分類') return aliased;
+  return t.slice(0, 40);
+}
+
+/** 1〜10行目から見出しを探して列番号を返す。見つからなければ B列（index 1）。 */
+function detectTypeHeader(matrix) {
+  const limit = Math.min(12, matrix.length);
+  for (let r = 0; r < limit; r += 1) {
+    const row = matrix[r] || [];
+    for (let c = 0; c < row.length; c += 1) {
+      if (TYPE_HEADERS.some((h) => norm(row[c]) === norm(h))) {
+        return { headerRow: r, col: c, label: `B列相当（${String(row[c]).trim()}）` };
+      }
+    }
+  }
+  // 「所在②」の見出しが無い場合は B列固定（ユーザー指定）
+  return { headerRow: -1, col: 1, label: 'B列（見出しなし）' };
+}
+
+function findCol(matrix, headers, maxRow = 12) {
+  const limit = Math.min(maxRow, matrix.length);
+  for (let r = 0; r < limit; r += 1) {
+    const row = matrix[r] || [];
+    for (let c = 0; c < row.length; c += 1) {
+      const cell = norm(row[c]);
+      if (!cell) continue;
+      if (headers.some((h) => cell === norm(h))) return { row: r, col: c };
+    }
+  }
+  return null;
+}
+
+export async function parseTypeFile(file) {
+  const XLSX = await loadXlsx();
+  const buffer = await file.arrayBuffer();
+  const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
+  const result = parseTypeSheet(XLSX, wb);
+  result.fileName = file.name;
+  result.fileSize = file.size;
+  return result;
+}
+
+export function parseTypeSheet(XLSX, workbook) {
+  const names = (workbook.SheetNames || []).slice();
+  if (!names.length) throw new Error('シートが1枚もありません。');
+  const sheetName = names.find((n) => norm(n) === norm(SHEET_NAME)) || names[0];
+  const matrix = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], {
+    header: 1, raw: true, blankrows: true, defval: null,
+  });
+
+  const type = detectTypeHeader(matrix);
+  const lotCol = findCol(matrix, LOT_HEADERS);
+  const nameCol = findCol(matrix, NAME_HEADERS);
+  const extras = {};
+  for (const f of OPTIONAL_TYPE_FIELDS) {
+    const hit = findCol(matrix, f.headers);
+    if (hit) extras[f.key] = hit.col;
+  }
+  const headerRow = type.headerRow >= 0 ? type.headerRow : (lotCol ? lotCol.row : 0);
+  const start = headerRow + 1;
+  const pick = (row, col) => (col === undefined || col === null ? null : row[col]);
+
+  const records = [];
+  for (let i = start; i < matrix.length; i += 1) {
+    const row = matrix[i] || [];
+    const lot = pick(row, lotCol && lotCol.col);
+    const name = pick(row, nameCol && nameCol.col);
+    const rawType = pick(row, type.col);
+    const blank = [lot, name, rawType].every((v) => v === null || v === undefined || String(v).trim() === '');
+    if (blank) continue;
+
+    records.push({
+      rowNo: i + 1,
+      lot_id: lot === null || lot === undefined ? '' : String(lot).trim(),
+      product_name: name === null || name === undefined ? '' : String(name).trim(),
+      raw_type: rawType,
+      chemical_type: chemicalTypeFor(rawType),
+      ingredient: pick(row, extras.ingredient) == null ? '' : String(pick(row, extras.ingredient)).trim(),
+      storage_location: pick(row, extras.storage_location) == null ? '' : String(pick(row, extras.storage_location)).trim(),
+      container_type: pick(row, extras.container_type) == null ? '' : String(pick(row, extras.container_type)).trim(),
+      arrival_date: extras.arrival_date === undefined ? null : toISODate(pick(row, extras.arrival_date), XLSX),
+      expiry_date: extras.expiry_date === undefined ? null : toISODate(pick(row, extras.expiry_date), XLSX),
+      initial_weight: extras.initial_weight === undefined ? null : toNumber(pick(row, extras.initial_weight)),
+      current_weight: extras.current_weight === undefined ? null : toNumber(pick(row, extras.current_weight)),
+    });
+  }
+
+  return {
+    sheetName,
+    headerRow: headerRow + 1,
+    typeLabel: type.label,
+    hasLotColumn: !!lotCol,
+    hasNameColumn: !!nameCol,
+    records,
+    totalRows: records.length,
+  };
+}

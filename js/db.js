@@ -496,3 +496,39 @@ export async function createPesticidesBulk(list) {
   }
   return { done, failed };
 }
+
+
+/* ------------------------------------------ v1.5.1 薬剤種類の一括更新 */
+/** 取込前バックアップを作成し、snap_id を返す（sql/chemical_type_import_v1.5.1.sql） */
+export async function backupBeforeTypeImport() {
+  const { data, error } = await supabase.rpc('backup_before_type_import');
+  if (error) throw new Error(toMessage(error));
+  return data;
+}
+
+/** 照合に使う全ロット（id・lot_id・品名・現在の種類）。1000件ずつページング。 */
+export async function fetchAllLotsForTypeImport() {
+  const PAGE = 1000;
+  const out = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase.from('pesticide_master')
+      .select('id, lot_id, product_name, chemical_type')
+      .order('lot_id', { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) throw new Error(toMessage(error));
+    out.push(...(data || []));
+    if (!data || data.length < PAGE) break;
+  }
+  return out;
+}
+
+/** chemical_type だけを更新する（残量・状態などには触れない）。 */
+export async function updateChemicalType(id, chemicalType) {
+  const { data, error } = await supabase.from('pesticide_master')
+    .update({ chemical_type: chemicalType })
+    .eq('id', id)
+    .select('id, lot_id, chemical_type')
+    .single();
+  if (error) throw new Error(toMessage(error));
+  return data;
+}
