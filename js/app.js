@@ -2,7 +2,7 @@
  * 農薬在庫管理システム v1.5.3 — 画面ロジック
  */
 import * as db from './db.js';
-import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
+import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
          LOT_STOCK_UNIT, LOT_FILTER_TEXT } from './config.js';
 import { normalizeChemicalType, parseTypeFile } from './excel.js';
@@ -2742,7 +2742,7 @@ boot();
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
  * ================================================================== */
-const TYPEIMP = { parsed: null, match: null, result: null, busy: false };
+const TYPEIMP = { parsed: null, match: null, result: null, probe: null, backupRows: null, busy: false };
 const LOT_NEW_RE = /^[0-9]{8}-[0-9]{3}$/;
 const LOT_OLD_RE = /^LOT-[0-9]{8}-[0-9]{4}$/;
 
@@ -2763,6 +2763,7 @@ function openTypeImport() {
       <div class="typeimp-card" role="dialog" aria-modal="true" aria-label="薬剤種類の一括更新">
         <div class="typeimp-head">
           <strong>薬剤種類を Excel から更新</strong>
+          <span class="typeimp-build">ビルド ${esc(APP_BUILD)}</span>
           <span class="spacer"></span>
           <button class="btn btn-sm btn-ghost" type="button" data-typeimp-close>閉じる</button>
         </div>
@@ -2772,6 +2773,20 @@ function openTypeImport() {
       if (e.target === el || e.target.closest('[data-typeimp-close]')) { closeTypeImport(); return; }
       if (e.target.closest('#typeImpAgain')) { TYPEIMP.parsed = null; TYPEIMP.result = null; renderTypeImportPick(); return; }
       if (e.target.closest('#typeImpRun')) { runTypeImport(); return; }
+      if (e.target.closest('#typeImpDiagRun')) { runDbDiagnostics(); return; }
+      if (e.target.closest('#typeImpDiagCopy')) {
+        const txt = (TYPEIMP.diagLines || []).join('\n');
+        if (!txt) { toast('先に「診断する」を押してください。'); return; }
+        navigator.clipboard.writeText(txt).then(() => toast('診断結果をコピーしました。'))
+          .catch(() => toast('コピーできませんでした。コンソールの [db-diag] 行をご確認ください。', 'err'));
+        return;
+      }
+      if (e.target.closest('#typeImpBackupCsv')) {
+        const rows = TYPEIMP.backupRows || [];
+        const cols = rows.length ? Object.keys(rows[0]) : [];
+        downloadCsv(cols, rows.map((r) => cols.map((c) => r[c])), 'pesticide_master_backup');
+        return;
+      }
       if (e.target.closest('#typeImpReload')) { window.location.reload(); }
     });
     el.addEventListener('change', (e) => {
@@ -2783,6 +2798,72 @@ function openTypeImport() {
   }
   el.hidden = false;
   if (!TYPEIMP.parsed) renderTypeImportPick();
+  runTypeProbe();
+}
+
+async function runDbDiagnostics() {
+  const box = document.getElementById('typeImpDiag');
+  if (!box) return;
+  box.innerHTML = '<p class="typeimp-note">存在確認しています…</p>';
+  try {
+    const rep = await db.diagnoseDb('all');
+    TYPEIMP.diagLines = rep.lines;
+    const row = (i) => `<tr class="${i.ok === false ? 'is-bad' : ''}">
+      <td class="mono">${i.ok === false ? 'NG' : (i.ok === null ? '?' : 'OK')}</td>
+      <td class="mono">${esc(i.name)}</td><td>${esc(i.kind)}</td>
+      <td>${i.status || ''}</td>
+      <td class="typeimp-diag-msg">${esc(i.ok === false ? i.message : (i.note || ''))}</td></tr>`;
+    box.innerHTML = `
+      <p class="typeimp-note">${rep.ok ? '不足しているオブジェクトはありません（NG 0件）。' : `不足：${rep.ng.map((i) => i.name).join(', ')}`}</p>
+      <div class="typeimp-cols-scroll">
+        <table class="data typeimp-diag-table">
+          <thead><tr><th>判定</th><th>名前</th><th>種別</th><th>HTTP</th><th>応答／備考</th></tr></thead>
+          <tbody>${rep.items.map(row).join('')}</tbody>
+        </table>
+      </div>
+      <pre class="typeimp-diag-lines">${esc(rep.lines.join('\n'))}</pre>`;
+  } catch (err) {
+    box.innerHTML = `<p class="form-error">診断に失敗しました：${esc(err.message)}</p>`;
+  }
+}
+
+async function runTypeProbe() {
+  const box = document.getElementById('typeImpProbe');
+  if (!box) return;
+  box.innerHTML = '<p class="typeimp-note">前提を確認しています…</p>';
+  try {
+    const probe = await db.probeTypeImport();
+    TYPEIMP.probe = probe;
+    console.log('[typeImport] 前提チェック', probe);
+    const row = (label, st, extra = '') => `
+      <tr class="${st.ok ? '' : 'is-bad'}">
+        <td>${esc(label)}</td>
+        <td class="mono">${esc(st.name)}</td>
+        <td>${st.ok ? '<b class="ok">OK</b>' : '<b class="ng">不足</b>'}</td>
+        <td class="typeimp-diag-msg">${esc(extra || (st.ok ? '' : (st.error || '')))}</td>
+      </tr>`;
+    box.innerHTML = `
+      <div class="typeimp-diag">
+        <p class="typeimp-diag-h">前提チェック（判定に使うのは chemical_type 列だけ）</p>
+        <table class="data typeimp-diag-table">
+          <thead><tr><th>項目</th><th>実名</th><th>状態</th><th>実際の応答</th></tr></thead>
+          <tbody>
+            ${row('薬剤種類の列', probe.column, probe.column.ok ? '' : probe.column.error)}
+            ${row('取込前バックアップ表', probe.table, probe.table.ok ? '任意（無くても更新可）' : probe.table.error)}
+            ${row('取込前バックアップ関数', probe.rpc, probe.rpc.ok ? '任意（無くても更新可）' : probe.rpc.error)}
+            ${row('バージョン情報（参考）', { ok: true, name: probe.settings.name },
+              probe.settings.ok ? `app_settings.system.version = ${JSON.stringify((probe.settings.value || {}).version ?? null)}／更新の可否には使いません` : `読めません：${probe.settings.error}`)}
+          </tbody>
+        </table>
+        ${probe.ready
+          ? `<p class="typeimp-diag-ok">${probe.columnUnknown ? '権限のため列の有無は確認できませんでしたが、実行できます（書き込み時に実際のエラーを表示します）。' : 'chemical_type 列を確認しました。薬剤種類の更新を実行できます。'}</p>
+             ${probe.rpc.ok && probe.table.ok ? '' : '<p class="typeimp-note">DBバックアップは作成できませんが、更新前に全列を読み出して CSV で保存できます（更新自体は実行できます）。</p>'}`
+          : `<p class="form-error">chemical_type 列が見つからないため実行できません。列：pesticide_master.chemical_type／実際の応答：${esc(probe.column.error || '')}</p>`}
+        <p class="typeimp-note">判定ロジック：① chemical_type 列の SELECT が通るか（通れば実行可・バージョンは見ない）／② バックアップ表 pesticide_master_type_backup の有無／③ 関数 backup_before_type_import() の有無（HTTP 404 のときだけ「なし」）。②③は任意で、無くても更新できます。</p>
+      </div>`;
+  } catch (err) {
+    box.innerHTML = `<p class="form-error">前提チェックに失敗しました：${esc(err.message)}</p>`;
+  }
 }
 
 function closeTypeImport() {
@@ -2808,6 +2889,15 @@ function renderTypeImportPick(message = '') {
       <li>実行の直前に <b>バックアップ</b>を自動作成します（全行を退避）。</li>
     </ul>
     ${message ? `<p class="form-error">${esc(message)}</p>` : ''}
+    <details class="typeimp-diagwrap" id="typeImpDiagWrap">
+      <summary>DB診断（存在確認した全オブジェクトを表示）</summary>
+      <div id="typeImpDiag"><p class="typeimp-note">「診断する」を押すと存在確認を実行します。</p></div>
+      <div class="typeimp-actions">
+        <button class="btn btn-sm btn-ghost" type="button" id="typeImpDiagRun">診断する</button>
+        <button class="btn btn-sm btn-ghost" type="button" id="typeImpDiagCopy">結果をコピー</button>
+      </div>
+    </details>
+    <div id="typeImpProbe"></div>
     <div class="typeimp-actions">
       <label class="btn btn-primary" for="typeImpFile">Excelファイルを選択</label>
       <input type="file" id="typeImpFile" accept=".xlsx,.xls" hidden>
@@ -2818,6 +2908,10 @@ async function handleTypeImportFile(file) {
   if (TYPEIMP.busy) return;
   if (!/\.(xlsx|xls)$/i.test(file.name)) { renderTypeImportPick('Excel ファイル（.xlsx / .xls）を選択してください。'); return; }
   if (file.size > 20 * 1024 * 1024) { renderTypeImportPick('ファイルサイズが20MBを超えています。'); return; }
+  if (TYPEIMP.probe && !TYPEIMP.probe.ready) {
+    renderTypeImportPick(`chemical_type 列が見つからないため実行できません（${TYPEIMP.probe.column.error || '不明'}）。`);
+    return;
+  }
   const body = typeImpBody();
   body.innerHTML = '<div class="empty">シートを読み込んでいます…</div>';
   try {
@@ -2968,9 +3062,49 @@ async function runTypeImport() {
   if (errEl) errEl.hidden = true;
 
   try {
-    const snap = await db.backupBeforeTypeImport();
+    const probe = TYPEIMP.probe || await db.probeTypeImport();
+    TYPEIMP.probe = probe;
+    console.log('[typeImport] 停止判定の直前', {
+      build: APP_BUILD, ready: probe.ready,
+      column: probe.column, backupTable: probe.table, backupRpc: probe.rpc,
+      appSettings: probe.settings, version: (probe.settings.value || {}).version,
+    });
+    if (!probe.ready) {
+      console.error('[typeImport] 停止理由：chemical_type 列を確認できないため', probe.column);
+      await db.diagnoseDb('typeImport');
+      throw new Error(`chemical_type 列が見つかりません（${probe.column.error || ''}）`);
+    }
+
+    let snap = null;
+    let backupNote = '';
+    if (probe.rpc.ok && probe.table.ok) {
+      try {
+        snap = await db.backupBeforeTypeImport();
+        backupNote = 'DBバックアップを作成しました。';
+        console.log('[typeImport] BEFORE バックアップ', { snap });
+      } catch (err) {
+        backupNote = `DBバックアップに失敗（${err.message}）。CSVバックアップで代替します。`;
+        console.warn('[typeImport] バックアップ失敗', err.message);
+      }
+    } else {
+      backupNote = 'DBバックアップ関数／表が無いため、CSVバックアップで代替します。';
+    }
+
     const lots = await db.fetchAllLotsForTypeImport();
+    console.log('[typeImport] BEFORE 現在の種類分布', await db.fetchChemicalTypeCounts().catch(() => null));
     const m = matchTypeRows(TYPEIMP.parsed.records, lots);
+
+    if (!snap) {
+      try {
+        TYPEIMP.backupRows = await db.fetchRowsForBackup(m.matched.map((x) => x.row.id));
+        console.log('[typeImport] CSVバックアップ行数', TYPEIMP.backupRows.length);
+      } catch (err) {
+        console.warn('[typeImport] CSVバックアップの取得に失敗', err.message);
+      }
+    }
+
+    console.log('[typeImport] 使用オブジェクト', db.TYPE_IMPORT_OBJECTS.map((o) => `${o.kind}:${o.name}`));
+    console.log('[typeImport] BEFORE 更新対象', m.matched.length, '件 / 未一致', m.unmatched.length, '件');
 
     let updated = 0;
     let unchanged = 0;
@@ -3032,7 +3166,7 @@ function renderTypeImportResult() {
       <div><span>未一致</span><strong class="${r.unmatched ? 'is-error' : ''}">${r.unmatched}<em>件</em></strong></div>
     </div>
     <p class="typeimp-note">
-      バックアップID：<span class="mono">${esc(String(r.snap || ''))}</span><br>
+      バックアップ：${r.snap ? `DB（ID <span class="mono">${esc(String(r.snap))}</span>）` : 'CSV（下のボタンで保存）'}／${esc(r.backupNote || '')}<br>
       現在残量・状態・使用履歴・防除記録・在庫履歴は変更していません。<br>
       未一致 ${r.unmatched}件のうち、必須項目が揃わず登録しなかった行：${r.notCreated}件
     </p>
@@ -3062,6 +3196,7 @@ function renderTypeImportResult() {
       <p class="form-error">${r.errors.length}件でエラーが発生しました。</p>
       <ul class="typeimp-errs">${r.errors.slice(0, 20).map((e) => `<li>${esc(e.lot)} / ${esc(e.name)}：${esc(e.why)}</li>`).join('')}</ul>` : ''}
     <div class="typeimp-actions">
+      ${!r.snap && TYPEIMP.backupRows && TYPEIMP.backupRows.length ? '<button class="btn btn-ghost" type="button" id="typeImpBackupCsv">更新前データをCSV保存</button>' : ''}
       <button class="btn btn-primary" type="button" id="typeImpReload">農薬一覧を再読み込み</button>
       <button class="btn btn-ghost" type="button" data-typeimp-close>閉じる</button>
     </div>`;

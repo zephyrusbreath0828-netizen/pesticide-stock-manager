@@ -27,9 +27,10 @@ const MESSAGES = [
   [/Password should be at least/i, 'パスワードが短すぎます。6文字以上にしてください。'],
   [/rate limit|too many requests/i, '試行回数が多すぎます。少し待ってから再度お試しください。'],
   [/JWT expired|invalid_grant/i, 'ログインの有効期限が切れました。再度ログインしてください。'],
-  [/column .* does not exist|42703/i, 'データベースの列が不足しています。v1.2.1 の sql/upgrade_v1.2.1.sql を実行してください。'],
-  [/Could not find the (table|relation)|PGRST205|schema cache/i, 'データベースのテーブルが不足しています。v1.2.1 の sql/upgrade_v1.2.1.sql を実行してください。'],
-  [/does not exist/i, 'データベースの更新が必要です。v1.2.1 の sql/upgrade_v1.2.1.sql を実行してください。'],
+  [/column .* does not exist|42703/i, (m) => `データベースの列が見つかりません：${m}`],
+  [/Could not find the (table|relation)|PGRST205|schema cache/i, (m) => `データベースのテーブルが見つかりません：${m}`],
+  [/Could not find the function|PGRST202/i, (m) => `データベースの関数が見つかりません：${m}`],
+  [/does not exist/i, (m) => `データベース側に不足があります：${m}`],
   [/permission denied for view/i, 'この画面を表示する権限がありません（RLS）。管理者に確認してください。'],
   [/row-level security|permission denied/i, 'この操作を行う権限がありません（RLS）。'],
   [/在庫量が不足しています/i, '在庫量が不足しています。棚卸重量か投入薬量を確認してください。'],
@@ -47,7 +48,7 @@ export function toMessage(error) {
   if (!error) return '不明なエラーが発生しました。';
   const raw = error.message || String(error);
   for (const [pattern, message] of MESSAGES) {
-    if (pattern.test(raw)) return message;
+    if (pattern.test(raw)) return typeof message === 'function' ? message(raw) : message;
   }
   return raw;
 }
@@ -498,7 +499,178 @@ export async function createPesticidesBulk(list) {
 }
 
 
+/* ------------------------------------------ v1.5.3 DBオブジェクト診断 */
+/** 薬剤種類更新機能が実際に使う DB オブジェクト（これ以外は使いません）。 */
+export const TYPE_IMPORT_OBJECTS = [
+  { kind: 'table', name: 'pesticide_master', note: 'SELECT(id,lot_id,product_name,chemical_type) / UPDATE(chemical_type)' },
+  { kind: 'rpc',   name: 'backup_before_type_import', note: '取込前バックアップ（任意・無くても更新可）', optional: true },
+  { kind: 'table', name: 'pesticide_master_type_backup', note: 'バックアップの保存先（任意）', optional: true },
+  { kind: 'table', name: 'app_settings', note: '参考表示のみ（更新可否の判定には使わない）', optional: true },
+];
+
+/** アプリ全体で参照している DB オブジェクト（存在確認用の台帳）。 */
+export const ALL_DB_OBJECTS = [
+  { kind: 'table', name: 'pesticide_master' },
+  { kind: 'table', name: 'pesticide_usage' },
+  { kind: 'table', name: 'pesticide_audit_log' },
+  { kind: 'table', name: 'dilution_master' },
+  { kind: 'table', name: 'app_settings' },
+  { kind: 'table', name: 'app_users' },
+  { kind: 'table', name: 'backup_history' },
+  { kind: 'table', name: 'backup_audit_log' },
+  { kind: 'table', name: 'pesticide_master_type_backup', optional: true },
+  { kind: 'view', name: 'v_inventory' },
+  { kind: 'view', name: 'v_dashboard' },
+  { kind: 'view', name: 'v_alerts' },
+  { kind: 'view', name: 'v_usage' },
+  { kind: 'view', name: 'v_ledger' },
+  { kind: 'view', name: 'v_spray_record' },
+  { kind: 'view', name: 'v_spray_detail' },
+  { kind: 'view', name: 'v_backup_history' },
+  { kind: 'view', name: 'v_backup_status' },
+  { kind: 'view', name: 'data_counts' },
+  { kind: 'rpc', name: 'backup_before_type_import' },
+  { kind: 'rpc', name: 'set_spray_status' },
+  { kind: 'rpc', name: 'save_spray_record' },
+  { kind: 'rpc', name: 'delete_spray_record' },
+  { kind: 'rpc', name: 'create_backup' },
+  { kind: 'rpc', name: 'restore_backup' },
+  { kind: 'rpc', name: 'ensure_periodic_backup' },
+  { kind: 'rpc', name: 'begin_system_update' },
+  { kind: 'rpc', name: 'verify_after_update' },
+];
+
+/** 1オブジェクトの存在を確認する。404/PGRST205 のときだけ「無い」と判定する。 */
+async function checkObject(kind, name) {
+  if (kind === 'rpc') {
+    try {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${name}`, {
+        method: 'POST',
+        headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const body = (await res.text()).slice(0, 300);
+      if (res.status === 404 && /PGRST202/.test(body)) {
+        // 引数付き関数は空ボディでは「見つからない」と返るため、存在の有無は判定できない
+        return { ok: null, status: 404, message: '引数付き関数のため存在を判定できません（実行時に判定）' };
+      }
+      if (res.status === 404) return { ok: false, status: 404, message: body };
+      return { ok: true, status: res.status, message: body };
+    } catch (err) {
+      return { ok: null, status: 0, message: err.message };
+    }
+  }
+  try {
+    const { error, status } = await supabase.from(name).select('*', { count: 'exact', head: true });
+    if (!error) return { ok: true, status: status || 200, message: '' };
+    const code = error.code || '';
+    if (code === 'PGRST205' || /Could not find the table|Could not find the relation|schema cache/i.test(error.message)) {
+      return { ok: false, status, code, message: error.message };
+    }
+    // 権限エラー等は「存在するが読めない」
+    return { ok: true, status, code, message: error.message, note: '存在するが権限エラー' };
+  } catch (err) {
+    return { ok: null, status: 0, message: err.message };
+  }
+}
+
+/**
+ * DB オブジェクトの存在診断。結果は「OK 名前」「NG 名前」形式の行でも返す。
+ * 判定は 404/PGRST205 のときだけ NG（権限エラーは OK 扱い）。
+ */
+export async function diagnoseDb(scope = 'all') {
+  const list = scope === 'typeImport' ? TYPE_IMPORT_OBJECTS : ALL_DB_OBJECTS;
+  const items = [];
+  for (const o of list) {
+    const r = await checkObject(o.kind, o.name);
+    items.push({ ...o, ...r, label: `${r.ok ? 'OK' : (r.ok === null ? '??' : 'NG')} ${o.name}` });
+  }
+  const lines = items.map((i) => i.label);
+  const unknownNote = (i) => i.ok === null && i.kind === 'rpc';
+  lines.forEach((l) => console.log(`[db-diag] ${l}`));
+  const ng = items.filter((i) => i.ok === false);
+  const unknown = items.filter((i) => i.ok === null);
+  console.log('[db-diag] 集計', { total: items.length, ok: items.length - ng.length - unknown.length, ng: ng.length, unknown: unknown.length });
+  if (ng.length) console.warn('[db-diag] 不足しているオブジェクト', ng.map((i) => `${i.kind}:${i.name} (${i.status})`));
+  return { items, lines, ng, unknown, ok: ng.length === 0 };
+}
+
 /* ------------------------------------------ v1.5.3 薬剤種類の一括更新 */
+/**
+ * 薬剤種類更新の前提を「読み取りのみ」で点検する。
+ * 判定に使うのは chemical_type 列の有無だけ。バージョンは参考表示。
+ */
+export async function probeTypeImport() {
+  const out = {
+    column: { ok: false, name: 'pesticide_master.chemical_type', error: '未確認' },
+    table: { ok: false, name: 'pesticide_master_type_backup', error: '未確認' },
+    rpc: { ok: false, name: 'backup_before_type_import()', error: '未確認' },
+    settings: { ok: false, name: 'app_settings(system).value', value: null, error: '未確認' },
+    ready: false,
+  };
+
+  try {
+    const { error } = await supabase.from('pesticide_master').select('chemical_type').limit(1);
+    out.column = error
+      ? { ok: false, name: 'pesticide_master.chemical_type', error: error.message, code: error.code }
+      : { ok: true, name: 'pesticide_master.chemical_type' };
+  } catch (err) {
+    out.column = { ok: false, name: 'pesticide_master.chemical_type', error: err.message };
+  }
+
+  try {
+    const { error } = await supabase.from('pesticide_master_type_backup').select('snap_id').limit(1);
+    out.table = error
+      ? { ok: false, name: 'pesticide_master_type_backup', error: error.message, code: error.code }
+      : { ok: true, name: 'pesticide_master_type_backup' };
+  } catch (err) {
+    out.table = { ok: false, name: 'pesticide_master_type_backup', error: err.message };
+  }
+
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/backup_before_type_import`, {
+      method: 'GET',
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` },
+    });
+    // 404 のときだけ「関数なし」。405/400 は存在する（GET 不可）ため OK 扱い。
+    out.rpc = res.status === 404
+      ? { ok: false, name: 'backup_before_type_import()', error: 'HTTP 404：関数が見つかりません' }
+      : { ok: true, name: 'backup_before_type_import()', status: res.status };
+  } catch (err) {
+    out.rpc = { ok: null, name: 'backup_before_type_import()', error: err.message };
+  }
+
+  try {
+    const { data, error } = await supabase.from('app_settings')
+      .select('key,value').eq('key', 'system').maybeSingle();
+    out.settings = error
+      ? { ok: false, name: 'app_settings(system).value', value: null, error: error.message }
+      : { ok: true, name: 'app_settings(system).value', value: data ? data.value : null };
+  } catch (err) {
+    out.settings = { ok: false, name: 'app_settings(system).value', value: null, error: err.message };
+  }
+
+  // 更新可否は「chemical_type 列があるか」だけで決める（バージョンは見ない）。
+  // 権限エラー（42501）は「列の有無を確認できない」だけなので、実行は許可して実エラーを出す。
+  const perm = out.column.code === '42501' || /permission denied/i.test(String(out.column.error || ''));
+  out.columnUnknown = !out.column.ok && perm;
+  out.ready = !!out.column.ok || perm;
+  return out;
+}
+
+/** DBバックアップが使えないときの代替：更新対象行を全列で読み出す（読み取りのみ）。 */
+export async function fetchRowsForBackup(ids) {
+  const out = [];
+  const list = (ids || []).filter(Boolean);
+  for (let i = 0; i < list.length; i += 200) {
+    const chunk = list.slice(i, i + 200);
+    const { data, error } = await supabase.from('pesticide_master').select('*').in('id', chunk);
+    if (error) throw new Error(toMessage(error));
+    out.push(...(data || []));
+  }
+  return out;
+}
+
 /** 取込前バックアップを作成し、snap_id を返す（sql/chemical_type_import_v1.5.1.sql） */
 export async function backupBeforeTypeImport() {
   const { data, error } = await supabase.rpc('backup_before_type_import');
