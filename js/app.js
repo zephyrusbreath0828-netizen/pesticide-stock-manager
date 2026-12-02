@@ -2960,8 +2960,15 @@ async function runTypeImport() {
       (res.failed || []).forEach((f) => errors.push({ lot: f.row.lot_id, name: f.row.product_name, why: f.message }));
     }
 
+    let dist = null;
+    try {
+      dist = await db.fetchChemicalTypeCounts();
+    } catch (err) {
+      console.error('[typeImport] 分布の集計に失敗:', err.message);
+    }
+
     TYPEIMP.result = {
-      snap, updated, unchanged, inserted,
+      snap, updated, unchanged, inserted, dist,
       unmatched: m.unmatched.length,
       notCreated: m.unmatched.filter((r) => !r.insertable).length,
       errors, changes, fileName: TYPEIMP.parsed.fileName,
@@ -2993,6 +3000,17 @@ function renderTypeImportResult() {
       現在残量・状態・使用履歴・防除記録・在庫履歴は変更していません。<br>
       未一致 ${r.unmatched}件のうち、必須項目が揃わず登録しなかった行：${r.notCreated}件
     </p>
+    <div class="typeimp-dist">
+      <p class="typeimp-sql">select chemical_type, count(*) from pesticide_master group by chemical_type;</p>
+      ${r.dist ? `
+        <table class="data typeimp-dist-table">
+          <thead><tr><th>chemical_type</th><th class="ta-r">count</th></tr></thead>
+          <tbody>
+            ${r.dist.rows.map((d) => `<tr><td>${esc(d.chemical_type)}</td><td class="num ta-r">${d.count}</td></tr>`).join('')}
+          </tbody>
+          <tfoot><tr><th>合計</th><th class="ta-r">${r.dist.total}</th></tr></tfoot>
+        </table>` : '<p class="typeimp-note">分布を取得できませんでした（コンソールを確認してください）。</p>'}
+    </div>
     ${shown.length ? `
       <div class="typeimp-scroll">
         <table class="data">

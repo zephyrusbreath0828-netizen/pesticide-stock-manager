@@ -532,3 +532,30 @@ export async function updateChemicalType(id, chemicalType) {
   if (error) throw new Error(toMessage(error));
   return data;
 }
+
+
+/** 取込後の分布表示用：全件の chemical_type を集計する（group by chemical_type 相当）。 */
+export async function fetchChemicalTypeCounts() {
+  const PAGE = 1000;
+  const map = new Map();
+  let total = 0;
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase.from('pesticide_master')
+      .select('chemical_type')
+      .order('chemical_type', { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) throw new Error(toMessage(error));
+    for (const row of data || []) {
+      const key = row.chemical_type && String(row.chemical_type).trim() ? row.chemical_type : '未分類';
+      map.set(key, (map.get(key) || 0) + 1);
+      total += 1;
+    }
+    if (!data || data.length < PAGE) break;
+  }
+  return {
+    total,
+    rows: [...map.entries()]
+      .map(([chemical_type, count]) => ({ chemical_type, count }))
+      .sort((a, b) => b.count - a.count || String(a.chemical_type).localeCompare(String(b.chemical_type), 'ja')),
+  };
+}

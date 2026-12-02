@@ -7,6 +7,7 @@
 - 空欄は「未分類」。実行直前に全行バックアップ（`pesticide_master_type_backup` / RPC `backup_before_type_import`）。
 - 更新対象は chemical_type のみ。残量・状態・使用履歴・防除記録・在庫履歴は変更しない。
 - 取込結果を「新規登録／種類更新／変更なし／未一致」の件数と更新前→更新後で表示。
+- 取込完了後に `select chemical_type, count(*) from pesticide_master group by chemical_type` 相当の分布（合計付き）を画面に表示。
 - `sql/chemical_type_import_v1.5.1.sql`：バックアップ表・RPC・CHECK制約の置き換え（既存データ削除なし）。
 
 ## v1.5.0（2026-12-02）
