@@ -169,3 +169,26 @@ end $$;
 --   ジマンダイセン水和剤 2.000 → 1.167
 --   マラソン乳剤        0.300 → 0.250
 -- =====================================================================
+
+
+-- =====================================================================
+-- v1.3.0：サンプルの防除記録は在庫減算済みの「作業完了」として扱う
+-- =====================================================================
+do $$
+declare
+  r record;
+begin
+  for r in
+    select s.id
+      from public.spray_record s
+     where s.status <> '作業完了'
+       and not exists (select 1 from public.pesticide_usage u where u.spray_record_id = s.id)
+  loop
+    perform public.apply_spray_completion(r.id);
+    update public.spray_record
+       set status = '作業完了', status_updated_at = now(),
+           completed_at = coalesce(completed_at, now())
+     where id = r.id;
+  end loop;
+  raise notice 'サンプル防除記録を作業完了にしました';
+end $$;

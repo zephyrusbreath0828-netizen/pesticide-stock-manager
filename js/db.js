@@ -234,13 +234,19 @@ export async function fetchDilutions() {
   return rows(supabase.from('dilution_master').select('*').order('product_name'));
 }
 
-export async function fetchSprayRecords({ from = '', to = '', worker = '', field = '' } = {}) {
+export async function fetchSprayRecords({ from = '', to = '', worker = '', field = '', status = '' } = {}) {
   let query = supabase.from('v_spray_record').select('*').order('spray_date', { ascending: false }).order('record_no', { ascending: false });
   if (from) query = query.gte('spray_date', from);
   if (to) query = query.lte('spray_date', to);
   if (worker) query = query.ilike('worker', `%${worker}%`);
   if (field) query = query.ilike('field_name', `%${field}%`);
+  if (status) query = query.eq('status', status);
   return rows(query);
+}
+
+/** 防除記録の状態を変更する（作業完了でのみ在庫が動く） */
+export async function setSprayStatus(id, status) {
+  return unwrap(await supabase.rpc('set_spray_status', { p_id: id, p_status: status }));
 }
 
 export async function fetchSprayRecord(id) {

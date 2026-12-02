@@ -1,8 +1,9 @@
 /**
- * 農薬在庫管理システム v1.2.2 — 画面ロジック
+ * 農薬在庫管理システム v1.3.0 — 画面ロジック
  */
 import * as db from './db.js';
-import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, DOSE_FACTOR, WEIGHT_UNIT } from './config.js';
+import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, DOSE_FACTOR, WEIGHT_UNIT,
+         SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE } from './config.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
 
@@ -731,20 +732,230 @@ async function viewRegister(root, params, id) {
 }
 
 /* ---------------------------------------------------------------- 防除記録一覧 */
+/* ---------------------------------------------------------------- 防除記録の状態 */
+function sprayStatusChip(status) {
+  const s = status || '下書き';
+  return `<span class="status-chip" data-status="${esc(s)}">${esc(s)}</span>`;
+}
+
+/** 現在の状態から進められる状態だけを選択肢にする */
+function sprayStatusOptions(current, { all = false } = {}) {
+  const cur = current || '下書き';
+  const list = all ? SPRAY_STATUSES : [cur, ...(SPRAY_STATUS_FLOW[cur] || [])];
+  return Array.from(new Set(list))
+    .map((s) => `<option value="${esc(s)}" ${s === cur ? 'selected' : ''}>${esc(s)}</option>`).join('');
+}
+
+/* ---------------------------------------------------------------- 帳票（防除用薬剤希釈倍率計算記録書） */
+/**
+ * 帳票HTMLを組み立てる。画面（A4）と印刷で同じものを使う。
+ * 投入薬量 = 散布液量 ÷ 希釈倍率 × 1000（mL / g）
+ */
+function buildSheetDoc(record, details) {
+  const total = Number(record.total_spray_volume_l) || 0;
+  const list = (details || []).slice(0, MAX_SPRAY_ITEMS);
+  const rows = list.map((d, i) => {
+    const act = Number(d.actual_dilution) || 0;
+    const used = d.used_weight !== undefined && d.used_weight !== null && Number(d.used_weight) > 0
+      ? Number(d.used_weight)
+      : (act > 0 ? total / act : 0);
+    const dose = used * DOSE_FACTOR;
+    return `
+      <tr>
+        <td class="ta-c">${i + 1}</td>
+        <td class="c-name">${esc(d.product_name || '')}</td>
+        <td class="mono ta-c">${esc(d.lot_id || '')}</td>
+        <td class="ta-r">${d.standard_dilution ? num(d.standard_dilution, 0) : '—'}</td>
+        <td class="ta-r"><b>${act ? num(act, 0) : '—'}</b></td>
+        <td class="ta-c">${esc(String(d.usage_count || 1))}</td>
+        <td class="ta-c">${esc(d.chemical_type || '—')}</td>
+        <td class="ta-r"><b>${dose ? num(dose, 1) : '—'}</b></td>
+      </tr>`;
+  }).join('');
+
+  const sumDose = list.reduce((acc, d) => {
+    const act = Number(d.actual_dilution) || 0;
+    const used = Number(d.used_weight) > 0 ? Number(d.used_weight) : (act > 0 ? total / act : 0);
+    return acc + used * DOSE_FACTOR;
+  }, 0);
+
+  const blank = MAX_SPRAY_ITEMS - list.length;
+  const blanks = Array.from({ length: Math.max(blank, 0) }, (_, i) => `
+      <tr class="is-blank">
+        <td class="ta-c">${list.length + i + 1}</td>
+        <td class="c-name"></td><td></td><td></td><td></td><td></td><td></td><td></td>
+      </tr>`).join('');
+
+  const status = record.status || '下書き';
+
+  return `
+    <div class="sheet-doc" id="sheetDoc">
+      <div class="sheet-top">
+        <div class="sheet-org">農薬在庫管理システム</div>
+        <div class="sheet-no">No. <span class="mono">${esc(record.record_no || '（未採番）')}</span></div>
+      </div>
+      <h1 class="sheet-title">防除用薬剤希釈倍率計算記録書</h1>
+      <div class="sheet-sub">
+        <span>状態：<b>${esc(status)}</b></span>
+        <span>散布日：<b>${dateJP(record.spray_date)}</b></span>
+      </div>
+
+      <table class="sheet-kv">
+        <tbody>
+          <tr>
+            <th>散布場所</th><td colspan="3">${esc(record.field_name || '—')}</td>
+          </tr>
+          <tr>
+            <th>ハウス名</th><td>${esc(record.house_name || '—')}</td>
+            <th>散布液総量</th><td class="ta-r"><b>${total ? num(total, 1) : '—'} L</b></td>
+          </tr>
+          <tr>
+            <th>作業者</th><td>${esc(record.worker || '—')}</td>
+            <th>確認者</th><td>${esc(record.checker || '—')}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <table class="sheet-table">
+        <thead>
+          <tr>
+            <th class="w-no">No.</th>
+            <th>薬剤名</th>
+            <th class="w-lot">ロットID</th>
+            <th class="w-dil">指定倍率</th>
+            <th class="w-dil">希釈倍率<br><span class="th-sub">（実使用）</span></th>
+            <th class="w-cnt">使用<br>回数</th>
+            <th class="w-type">薬剤種類</th>
+            <th class="w-dose">投入薬量<br><span class="th-sub">（mL / g）</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows || ''}${blanks}
+        </tbody>
+        <tfoot>
+          <tr>
+            <td colspan="7" class="ta-r">投入薬量 合計</td>
+            <td class="ta-r"><b>${sumDose ? num(sumDose, 1) : '—'}</b></td>
+          </tr>
+        </tfoot>
+      </table>
+
+      <p class="sheet-note">投入薬量 ＝ 散布液量 ÷ 希釈倍率 × 1000（mL または g）</p>
+
+      <table class="sheet-kv">
+        <tbody>
+          <tr><th>備考</th><td>${esc(record.remarks || '—')}</td></tr>
+        </tbody>
+      </table>
+
+      <div class="sheet-sign">
+        <div><span>作業者 署名</span><i></i></div>
+        <div><span>確認者 署名</span><i></i></div>
+      </div>
+
+      <div class="sheet-foot">
+        <span>出力日時：${new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' })}</span>
+        <span>この帳票は農薬在庫管理システム v${esc(APP_VERSION)} が出力しました。</span>
+      </div>
+    </div>`;
+}
+
+let _sheetPrevTitle = null;
+
+function restoreSheetTitle() {
+  if (_sheetPrevTitle) {
+    document.title = _sheetPrevTitle;
+    _sheetPrevTitle = null;
+  }
+}
+
+/** 印刷／PDF保存。ファイル名は document.title から「防除記録_YYYYMMDD_記録番号」になる */
+function printSheet(fileName, asPdf) {
+  const base = String(fileName || '防除記録').replace(/\.pdf$/i, '');
+  _sheetPrevTitle = document.title;
+  document.title = base;
+  if (asPdf) {
+    toast('印刷画面で「送信先：PDFに保存」を選んでください。ファイル名は自動で入ります。');
+  }
+  setTimeout(() => window.print(), 80);
+}
+
+window.addEventListener('afterprint', restoreSheetTitle);
+
+function openSheetPreview(record, details) {
+  const recordNo = record.record_no || '未採番';
+  const dateKey = String(record.spray_date || todayISO()).replace(/-/g, '');
+  const fileName = `防除記録_${dateKey}_${recordNo}.pdf`;
+
+  const overlay = document.createElement('div');
+  overlay.className = 'sheet-preview';
+  overlay.id = 'sheetPreview';
+  overlay.innerHTML = `
+    <div class="sheet-toolbar">
+      <strong>帳票プレビュー</strong>
+      <span class="muted">A4 縦 ／ ${esc(recordNo)} ／ ${esc(record.status || '下書き')}</span>
+      <span class="spacer"></span>
+      <span class="sheet-filename">PDF: ${esc(fileName)}</span>
+      <button class="btn btn-sm btn-primary" type="button" data-sheet="pdf">PDF保存</button>
+      <button class="btn btn-sm" type="button" data-sheet="print">印刷</button>
+      <button class="btn btn-sm btn-ghost" type="button" data-sheet="close">閉じる</button>
+    </div>
+    <div class="sheet-scroll">
+      <div id="printArea">${buildSheetDoc(record, details)}</div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  document.body.classList.add('is-locked');
+
+  const close = () => {
+    overlay.remove();
+    document.body.classList.remove('is-locked');
+    document.removeEventListener('keydown', onKey);
+    restoreSheetTitle();
+  };
+  const onKey = (event) => { if (event.key === 'Escape') close(); };
+
+  overlay.addEventListener('click', (event) => {
+    if (event.target === overlay) { close(); return; }
+    const btn = event.target.closest('[data-sheet]');
+    if (!btn) return;
+    const kind = btn.dataset.sheet;
+    if (kind === 'close') close();
+    else if (kind === 'print') printSheet(fileName, false);
+    else if (kind === 'pdf') printSheet(fileName, true);
+  });
+  document.addEventListener('keydown', onKey);
+}
+
+/* ---------------------------------------------------------------- 防除記録一覧 */
 async function viewSpray(root, params, id) {
-  const filters = { from: params.from || '', to: params.to || '', worker: params.worker || '', field: params.field || '' };
+  const filters = {
+    from: params.from || '', to: params.to || '', worker: params.worker || '',
+    field: params.field || '', status: params.status || '',
+  };
   const records = await db.fetchSprayRecords(filters);
   if (id !== state.renderId) return;
+
+  const counts = {};
+  SPRAY_STATUSES.forEach((s) => { counts[s] = 0; });
+  records.forEach((r) => { counts[r.status || '下書き'] = (counts[r.status || '下書き'] || 0) + 1; });
 
   root.innerHTML = `
     <div class="page-head">
       <div>
         <h2>防除記録</h2>
-        <p>${records.length} 件 ／ 保存すると使用履歴と在庫が自動で更新されます。</p>
+        <p>${records.length} 件 ／ 在庫の減算・使用履歴の生成は「作業完了」にした時だけ実行されます。</p>
       </div>
       <div class="spacer"></div>
       <a class="btn" href="#/ledger">使用台帳</a>
       <a class="btn btn-primary" href="#/spray/new">防除記録を作成</a>
+    </div>
+
+    <div class="status-summary">
+      ${SPRAY_STATUSES.map((s) => `
+        <a class="status-card ${filters.status === s ? 'is-active' : ''}" href="#/spray?status=${encodeURIComponent(s)}">
+          <span>${esc(s)}</span><b>${counts[s] || 0}</b>
+        </a>`).join('')}
     </div>
 
     <form class="card filter-bar" id="sprayFilter">
@@ -752,6 +963,12 @@ async function viewSpray(root, params, id) {
       <label class="field"><span>期間（終了）</span><input type="date" name="to" value="${esc(filters.to)}"></label>
       <label class="field"><span>作業者</span><input name="worker" value="${esc(filters.worker)}" placeholder="佐藤"></label>
       <label class="field"><span>散布場所</span><input name="field" value="${esc(filters.field)}" placeholder="第1ほ場"></label>
+      <label class="field"><span>状態</span>
+        <select name="status">
+          <option value="">すべて</option>
+          ${SPRAY_STATUSES.map((s) => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+        </select>
+      </label>
       <div class="filter-actions">
         <button class="btn btn-sm btn-primary" type="submit">絞り込む</button>
         <a class="btn btn-sm btn-ghost" href="#/spray">解除</a>
@@ -761,16 +978,18 @@ async function viewSpray(root, params, id) {
     <div class="card table-card">
       ${records.length ? `
         <table class="data">
-          <thead><tr><th>記録番号</th><th>散布日</th><th>散布場所</th><th>作業者 / 確認者</th><th>使用薬剤</th><th class="ta-r">散布液量</th></tr></thead>
+          <thead><tr><th>記録番号</th><th>散布日</th><th>状態</th><th>散布場所</th><th>作業者 / 確認者</th><th>使用薬剤</th><th class="ta-r">散布液量</th><th class="ta-r">帳票</th></tr></thead>
           <tbody>
             ${records.map((r) => `
               <tr class="is-click" data-open-spray="${esc(r.id)}">
                 <td data-label="記録番号" class="mono">${esc(r.record_no)}</td>
                 <td data-label="散布日" class="mono">${dateJP(r.spray_date)}</td>
+                <td data-label="状態">${sprayStatusChip(r.status)}</td>
                 <td data-label="散布場所">${esc(r.field_name) || '—'}${r.house_name ? `<span class="sub-mono">${esc(r.house_name)}</span>` : ''}</td>
                 <td data-label="作業者/確認者">${esc(r.worker) || '—'}<span class="sub-mono">確認 ${esc(r.checker) || '—'}</span></td>
                 <td data-label="使用薬剤">${esc(r.product_names || '—')}<span class="sub-mono">${r.detail_count} 薬剤</span></td>
                 <td data-label="散布液量" class="num">${num(r.total_spray_volume_l, 1)} L</td>
+                <td class="ta-r"><button class="btn btn-sm btn-ghost" type="button" data-sheet-record="${esc(r.id)}">帳票</button></td>
               </tr>`).join('')}
           </tbody>
         </table>` : '<div class="empty">防除記録がありません。<a href="#/spray/new">1件目を作成する</a></div>'}
@@ -781,11 +1000,24 @@ async function viewSpray(root, params, id) {
     event.preventDefault();
     const form = event.currentTarget;
     const qs = new URLSearchParams();
-    ['from', 'to', 'worker', 'field'].forEach((key) => {
-      const value = form[key].value.trim();
+    ['from', 'to', 'worker', 'field', 'status'].forEach((key) => {
+      const value = String(form[key] ? form[key].value : '').trim();
       if (value) qs.set(key, value);
     });
     location.hash = `#/spray${qs.toString() ? `?${qs}` : ''}`;
+  });
+
+  $$('[data-sheet-record]', root).forEach((btn) => {
+    btn.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const recId = btn.dataset.sheetRecord;
+      try {
+        const { record, details } = await db.fetchSprayRecord(recId);
+        openSheetPreview(record, details);
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    });
   });
 }
 
@@ -799,6 +1031,8 @@ async function viewSprayForm(root, params, id) {
   const available = lots.filter((l) => Number(l.current_weight) > 0);
   const stockOf = (lotId) => Number(available.find((l) => l.id === lotId)?.current_weight || 0);
   const dilutionOf = (name) => dilutions.find((d) => d.product_name === name) || null;
+  const curStatus = editing?.record.status || '下書き';
+  const isDone = curStatus === '作業完了';
 
   const detailRows = editing ? editing.details.map((d) => ({
     pesticide_id: d.pesticide_id,
@@ -841,7 +1075,7 @@ async function viewSprayForm(root, params, id) {
     <div class="page-head">
       <div>
         <h2>${editing ? `防除記録の修正：${esc(editing.record.record_no)}` : '防除記録の作成'}</h2>
-        <p>防除用薬剤希釈倍率計算記録書と同じ項目です。保存すると使用履歴・在庫・監査ログが自動更新されます。</p>
+        <p>防除用薬剤希釈倍率計算記録書と同じ項目です。在庫が動くのは「作業完了」にした時だけです。</p>
       </div>
       <div class="spacer"></div>
       <a class="btn btn-ghost" href="#/spray">一覧に戻る</a>
@@ -854,6 +1088,12 @@ async function viewSprayForm(root, params, id) {
       <div class="form-grid">
         <label class="field"><span>散布日<span class="req">必須</span></span>
           <input type="date" name="spray_date" required value="${editing ? editing.record.spray_date : todayISO()}" max="${todayISO()}">
+        </label>
+        <label class="field"><span>状態</span>
+          <select name="status" ${isDone ? 'disabled' : ''}>
+            ${sprayStatusOptions(curStatus)}
+          </select>
+          <span class="help" id="statusNote">${esc(SPRAY_STATUS_NOTE[curStatus] || '')}</span>
         </label>
         <label class="field"><span>散布場所<span class="req">必須</span></span>
           <input name="field_name" required maxlength="80" value="${esc(editing?.record.field_name || '')}" placeholder="例：第1ほ場">
@@ -891,10 +1131,12 @@ async function viewSprayForm(root, params, id) {
       </label>
 
       <div class="form-actions">
-        <button class="btn btn-primary" type="submit">${editing ? '変更を保存する' : '記録して在庫を更新する'}</button>
+        <button class="btn btn-primary" type="submit">${editing ? '変更を保存する' : '防除記録を保存する'}</button>
+        <button class="btn" type="button" id="sheetPreviewBtn">帳票プレビュー</button>
         <a class="btn btn-ghost" href="#/spray">キャンセル</a>
       </div>
-      <p class="hint" style="margin-top:10px">保存時に ①投入薬量の計算 → ②使用履歴の生成 → ③在庫の減算 → ④監査ログの記録 を1つの処理として実行します。</p>
+      <p class="hint" style="margin-top:10px">「帳票プレビュー」は入力中の内容をそのまま帳票（A4縦）で確認できます。印刷・PDF保存ができます。</p>
+      <p class="hint" id="stockHint">状態「作業完了」で保存した時だけ、在庫の減算・使用履歴の生成・使用台帳への反映を行います。</p>
     </form>
   `;
 
@@ -925,6 +1167,64 @@ async function viewSprayForm(root, params, id) {
   });
   form.addEventListener('input', recalc);
   recalc();
+
+  // 状態を変えたら注記とボタン文言を切り替える
+  if (form.status) {
+    form.status.addEventListener('change', () => {
+      const note = $('#statusNote');
+      if (note) note.textContent = SPRAY_STATUS_NOTE[form.status.value] || '';
+      const hint = $('#stockHint');
+      if (hint) {
+        hint.textContent = form.status.value === '作業完了'
+          ? 'この状態で保存すると、在庫の減算・使用履歴の生成・使用台帳への反映を行います。'
+          : '状態「作業完了」で保存した時だけ、在庫の減算・使用履歴の生成・使用台帳への反映を行います。';
+      }
+      recalc();
+    });
+  }
+
+  // 入力内容をそのまま帳票にする（保存前でも確認できる）
+  const collect = () => {
+    const details = [];
+    for (let i = 1; i <= MAX_SPRAY_ITEMS; i += 1) {
+      const select = form[`pesticide_${i}`];
+      if (!select || !select.value) continue;
+      const option = select.selectedOptions[0];
+      const act = Number(form[`actual_${i}`].value);
+      const total = Number(form.total_spray_volume_l.value);
+      details.push({
+        pesticide_id: select.value,
+        product_name: option?.dataset.product || '',
+        lot_id: option?.dataset.lot || '',
+        standard_dilution: form[`standard_${i}`].value ? Number(form[`standard_${i}`].value) : null,
+        actual_dilution: act || null,
+        usage_count: Number(form[`count_${i}`].value) || 1,
+        chemical_type: form[`type_${i}`].value || '',
+        used_weight: act > 0 && total > 0 ? total / act : 0,
+      });
+    }
+    return {
+      record: {
+        id: editing ? editing.record.id : null,
+        record_no: editing ? editing.record.record_no : '',
+        spray_date: form.spray_date.value || todayISO(),
+        field_name: form.field_name.value.trim(),
+        house_name: form.house_name.value.trim(),
+        worker: form.worker.value.trim(),
+        checker: form.checker.value.trim(),
+        total_spray_volume_l: Number(form.total_spray_volume_l.value) || 0,
+        remarks: form.remarks.value.trim(),
+        status: form.status ? form.status.value : curStatus,
+      },
+      details,
+    };
+  };
+
+  $('#sheetPreviewBtn', root).addEventListener('click', () => {
+    const { record, details } = collect();
+    if (!details.length) { toast('薬剤を1つ以上選択すると帳票をプレビューできます。', 'err'); return; }
+    openSheetPreview(record, details);
+  });
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -958,14 +1258,19 @@ async function viewSprayForm(root, params, id) {
     const total = Number(form.total_spray_volume_l.value);
     if (!(total > 0)) { errEl.textContent = '散布液総量を入力してください。'; errEl.hidden = false; return; }
 
-    const over = details.find((d) => {
-      const stock = stockOf(d.pesticide_id) + (editing ? Number(editing.details.find((x) => x.pesticide_id === d.pesticide_id)?.used_weight || 0) : 0);
-      return total / d.actual_dilution > stock + 0.0005;
-    });
-    if (over) {
-      errEl.textContent = '投入薬量が現在の在庫量を超えています。在庫量か実使用倍率を確認してください。';
-      errEl.hidden = false;
-      return;
+    const status = form.status ? form.status.value : curStatus;
+
+    // 在庫チェックは「作業完了」にする時だけ（それ以外は在庫が動かないため）
+    if (status === '作業完了') {
+      const over = details.find((d) => {
+        const stock = stockOf(d.pesticide_id) + (editing ? Number(editing.details.find((x) => x.pesticide_id === d.pesticide_id)?.used_weight || 0) : 0);
+        return total / d.actual_dilution > stock + 0.0005;
+      });
+      if (over) {
+        errEl.textContent = '投入薬量が現在の在庫量を超えています。在庫量か実使用倍率を確認してください。';
+        errEl.hidden = false;
+        return;
+      }
     }
 
     const header = {
@@ -977,6 +1282,7 @@ async function viewSprayForm(root, params, id) {
       checker: form.checker.value.trim(),
       total_spray_volume_l: total,
       remarks: form.remarks.value.trim(),
+      status,
     };
 
     const button = form.querySelector('button[type="submit"]');
@@ -985,16 +1291,25 @@ async function viewSprayForm(root, params, id) {
     try {
       const result = await db.saveSprayRecord(header, details);
       autoBackup('spray');
-      toast(`防除記録 ${result.record_no} を保存しました（使用履歴 ${result.usage_count} 件）。`);
+      if (result.stock_applied) {
+        toast(`防除記録 ${result.record_no} を「作業完了」で保存しました（使用履歴 ${result.usage_rows} 件・在庫を更新）。`);
+      } else {
+        toast(`防除記録 ${result.record_no} を「${result.status}」で保存しました（在庫は更新されません）。`);
+      }
       if (editing) {
         location.hash = '#/spray';
       } else {
-        okEl.innerHTML = `記録番号「<strong>${esc(result.record_no)}</strong>」で保存しました。使用履歴 ${result.usage_count} 件を生成し、在庫を更新しました。<a href="#/spray">一覧で確認する</a>`;
+        okEl.innerHTML = `記録番号「<strong>${esc(result.record_no)}</strong>」を「<strong>${esc(result.status)}</strong>」で保存しました。${
+          result.stock_applied
+            ? `使用履歴 ${result.usage_rows} 件を生成し、在庫と使用台帳を更新しました。`
+            : '在庫・使用履歴はまだ更新されていません（「作業完了」にすると反映されます）。'
+        }<a href="#/spray">一覧で確認する</a>`;
         okEl.hidden = false;
         button.disabled = false;
-        button.textContent = '記録して在庫を更新する';
+        button.textContent = '防除記録を保存する';
         form.reset();
         form.spray_date.value = todayISO();
+        if (form.status) form.status.value = '下書き';
         $$('.drug-select', root).forEach((s) => { s.value = ''; });
         $$('.drug-act, .drug-std', root).forEach((i) => { i.value = ''; });
         $$('[data-dose]', root).forEach((c) => { c.textContent = '—'; });
@@ -1003,7 +1318,7 @@ async function viewSprayForm(root, params, id) {
       errEl.textContent = err.message;
       errEl.hidden = false;
       button.disabled = false;
-      button.textContent = editing ? '変更を保存する' : '記録して在庫を更新する';
+      button.textContent = editing ? '変更を保存する' : '防除記録を保存する';
     }
   });
 }
@@ -1828,7 +2143,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.2.2" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.3.0" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2012,7 +2327,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.2.2';
+      const version = $('#bkVersion')?.value.trim() || '1.3.0';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
