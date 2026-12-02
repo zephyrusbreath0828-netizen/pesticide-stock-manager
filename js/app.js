@@ -2737,7 +2737,7 @@ boot();
 
 
 /* ==================================================================
- * v1.5.1 薬剤種類の一括更新（Excel の B列「所在②」→ chemical_type）
+ * v1.5.1 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
@@ -2798,12 +2798,13 @@ function renderTypeImportPick(message = '') {
   const body = typeImpBody();
   if (!body) return;
   body.innerHTML = `
-    <p class="typeimp-lead">Excel の <b>B列「所在②」</b> を <b>chemical_type</b> として取り込みます。</p>
+    <p class="typeimp-lead">Excel の <b>「薬剤種類」列</b> を <b>chemical_type</b> として取り込みます。</p>
     <ul class="typeimp-rules">
       <li>更新するのは <b>薬剤種類だけ</b>です（現在残量・状態・使用履歴・防除記録・在庫履歴は変更しません）。</li>
       <li>照合キー：① <b>ロットID</b> → ② <b>品名＋ロットID</b></li>
       <li>一致すれば上書き更新、一致しなければ新規登録（必須項目が揃っている行のみ）。</li>
-      <li>「所在②」が空欄の行は <b>未分類</b> で保存します。</li>
+      <li>「薬剤種類」が空欄の行は <b>未分類</b> で保存します。</li>
+      <li>「所在②」は従来通り <b>保管場所</b>として扱い、種類としては読みません。</li>
       <li>実行の直前に <b>バックアップ</b>を自動作成します（全行を退避）。</li>
     </ul>
     ${message ? `<p class="form-error">${esc(message)}</p>` : ''}
@@ -2821,7 +2822,7 @@ async function handleTypeImportFile(file) {
   body.innerHTML = '<div class="empty">シートを読み込んでいます…</div>';
   try {
     const parsed = await parseTypeFile(file);
-    if (!parsed.totalRows) throw new Error('「所在②」列にデータがありません。シートと列を確認してください。');
+    if (!parsed.totalRows) throw new Error('「薬剤種類」列にデータがありません。シートと列を確認してください。');
     TYPEIMP.parsed = parsed;
     await renderTypeImportPreview();
   } catch (err) {
@@ -2912,6 +2913,7 @@ async function renderTypeImportPreview() {
     </div>
     <p class="typeimp-note">
       取込列：${esc(parsed.typeLabel)} ／ 見出し行：${parsed.headerRow}行目<br>
+      保管場所（所在②）：${parsed.storageLabel ? esc(parsed.storageLabel) + ' を新規登録時のみ保存' : '列なし（既存行は変更しません）'}<br>
       取込値の内訳：${values.map(([v, n]) => `<b>${esc(v)}</b> ${n}件`).join(' ／ ') || '—'}<br>
       未一致のうち新規登録できる行：<b>${create}</b>件（必須項目が揃わない行は登録しません）
     </p>

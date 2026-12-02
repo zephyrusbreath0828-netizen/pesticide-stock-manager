@@ -329,12 +329,15 @@ export function buildTemplate(XLSX) {
 /* ==================================================================
  * v1.5.1 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
  * ================================================================== */
-const TYPE_HEADERS = ['所在②', '所在2', '所在（2）', '所在(2)', '所在Ⅱ'];
+const TYPE_HEADERS = ['薬剤種類', '農薬種類', '種類', '分類', '剤型分類'];
+const STORAGE_HEADERS = ['所在②', '所在2', '所在（2）', '所在(2)', '所在Ⅱ'];
 const LOT_HEADERS = ['ロットID', 'ロット', 'ロット番号', 'LOTID', 'LOT'];
 const NAME_HEADERS = ['農薬名', '品名', '商品名', '製品名'];
 const OPTIONAL_TYPE_FIELDS = [
   { key: 'ingredient',     headers: ['有効成分', '成分', '有効成分名'] },
-  { key: 'storage_location', headers: ['所在①', '所在1', '所在'] },
+  { key: 'loc1',           headers: ['所在①', '所在1'] },
+  { key: 'loc2',           headers: STORAGE_HEADERS },
+  { key: 'loc3',           headers: ['所在③', '所在3'] },
   { key: 'container_type', headers: ['単位', '容器', '保管容器'] },
   { key: 'arrival_date',   headers: ['購入年月日', '入荷年月日', '購入日', '入荷日'] },
   { key: 'expiry_date',    headers: ['有効期限', '期限', '有効期限日'] },
@@ -343,7 +346,7 @@ const OPTIONAL_TYPE_FIELDS = [
 ];
 
 /**
- * 「所在②」の値を chemical_type に変換する。
+ * 「薬剤種類」の値を chemical_type に変換する。
  * ・空欄 → 未分類
  * ・8分類／表記ゆれ → 正規の種類名
  * ・判別できない値（「第1倉庫」など）→ そのまま保存（切り詰め40文字）
@@ -360,19 +363,32 @@ export function chemicalTypeFor(value) {
   return t.slice(0, 40);
 }
 
-/** 1〜10行目から見出しを探して列番号を返す。見つからなければ B列（index 1）。 */
+function colLetter(index) {
+  let n = index + 1;
+  let s = '';
+  while (n > 0) {
+    const m = (n - 1) % 26;
+    s = String.fromCharCode(65 + m) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+/**
+ * 1〜12行目から「薬剤種類」の見出しを探して列番号を返す。
+ * 見つからなければ null（B列へのフォールバックはしない：B列は保管場所「所在②」）。
+ */
 function detectTypeHeader(matrix) {
   const limit = Math.min(12, matrix.length);
   for (let r = 0; r < limit; r += 1) {
     const row = matrix[r] || [];
     for (let c = 0; c < row.length; c += 1) {
       if (TYPE_HEADERS.some((h) => norm(row[c]) === norm(h))) {
-        return { headerRow: r, col: c, label: `B列相当（${String(row[c]).trim()}）` };
+        return { headerRow: r, col: c, label: `${colLetter(c)}列（${String(row[c]).trim()}）` };
       }
     }
   }
-  // 「所在②」の見出しが無い場合は B列固定（ユーザー指定）
-  return { headerRow: -1, col: 1, label: 'B列（見出しなし）' };
+  return null;
 }
 
 function findCol(matrix, headers, maxRow = 12) {
@@ -407,6 +423,9 @@ export function parseTypeSheet(XLSX, workbook) {
   });
 
   const type = detectTypeHeader(matrix);
+  if (!type) {
+    throw new Error('「薬剤種類」列が見つかりません。Excel に「薬剤種類」の見出しを入れてください（所在②は保管場所として扱います）。');
+  }
   const lotCol = findCol(matrix, LOT_HEADERS);
   const nameCol = findCol(matrix, NAME_HEADERS);
   const extras = {};
@@ -414,7 +433,7 @@ export function parseTypeSheet(XLSX, workbook) {
     const hit = findCol(matrix, f.headers);
     if (hit) extras[f.key] = hit.col;
   }
-  const headerRow = type.headerRow >= 0 ? type.headerRow : (lotCol ? lotCol.row : 0);
+  const headerRow = type.headerRow;
   const start = headerRow + 1;
   const pick = (row, col) => (col === undefined || col === null ? null : row[col]);
 
@@ -434,7 +453,9 @@ export function parseTypeSheet(XLSX, workbook) {
       raw_type: rawType,
       chemical_type: chemicalTypeFor(rawType),
       ingredient: pick(row, extras.ingredient) == null ? '' : String(pick(row, extras.ingredient)).trim(),
-      storage_location: pick(row, extras.storage_location) == null ? '' : String(pick(row, extras.storage_location)).trim(),
+      storage_location: [extras.loc1, extras.loc2, extras.loc3]
+        .map((c) => (c === undefined ? '' : String(pick(row, c) == null ? '' : pick(row, c)).trim()))
+        .filter(Boolean).join(' '),
       container_type: pick(row, extras.container_type) == null ? '' : String(pick(row, extras.container_type)).trim(),
       arrival_date: extras.arrival_date === undefined ? null : toISODate(pick(row, extras.arrival_date), XLSX),
       expiry_date: extras.expiry_date === undefined ? null : toISODate(pick(row, extras.expiry_date), XLSX),
@@ -447,6 +468,10 @@ export function parseTypeSheet(XLSX, workbook) {
     sheetName,
     headerRow: headerRow + 1,
     typeLabel: type.label,
+    storageLabel: (() => {
+      const hit = findCol(matrix, STORAGE_HEADERS);
+      return hit ? `${colLetter(hit.col)}列（所在②）` : '';
+    })(),
     hasLotColumn: !!lotCol,
     hasNameColumn: !!nameCol,
     records,
