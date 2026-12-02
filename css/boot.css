@@ -1,0 +1,6 @@
+/* 起動ガード（v1.3.4）: インラインCSS禁止のため外部化 */
+  .boot-error { display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .boot-error .boot-card { max-width: 520px; padding: 24px 26px; background: #fff; border: 1px solid #E3BEB6; border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.12); }
+  .boot-error h2 { margin: 0 0 10px; font-size: 17px; color: #C64B1B; letter-spacing: .02em; }
+  .boot-error .boot-msg { margin: 0 0 6px; font-size: 13px; color: #222; word-break: break-word; }
+  .boot-error .boot-detail { margin: 0 0 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #666; word-break: break-all; }

@@ -1,4 +1,4 @@
-# 農薬在庫管理システム v1.3.3
+# 農薬在庫管理システム v1.3.4
 
 農薬の入荷・保管・在庫・使用履歴・防除記録を一元管理する Web アプリケーションです。
 防除用薬剤希釈倍率計算記録書を電子化し、防除記録を保存すると **使用履歴の生成 → 在庫の減算 → 監査ログの記録** まで自動で行います。
@@ -202,7 +202,7 @@ Supabase の **Database → Backups** に日次バックアップが保存され
 ## ファイル構成
 
 ```
-pesticide-stock-manager-v1.3.3/
+pesticide-stock-manager-v1.3.4/
 ├── index.html              画面
 ├── css/app.css             スタイル
 ├── js/env.js               接続情報（同梱・設定済み）
@@ -241,3 +241,9 @@ pesticide-stock-manager-v1.3.3/
 
 **DB 更新は不要です。** `index.html` / `css` / `js` を差し替えるだけで反映されます。
 防除記録の作成画面の下部に「防除可能ロット数」と抽出条件が表示されます。
+
+## v1.3.4 について
+
+**DB 更新は不要です。** フロントエンドのみの差し替えで反映されます。
+`index.html` にインライン JavaScript はありません（`js/boot.js` と `js/app.js` の外部読み込みのみ）。
+CSP は `vercel.json` の `script-src 'self' https://cdn.jsdelivr.net` のままで動作します。

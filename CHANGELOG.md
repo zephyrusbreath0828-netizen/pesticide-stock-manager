@@ -1,5 +1,20 @@
 # 変更履歴
 
+## v1.3.4（2026-12-02）
+
+### 修正（フロントエンドのみ・DB/SQL変更なし）
+- **CSP 違反でアプリが起動しない不具合を修正**。v1.3.3 で追加した起動ガードを
+  インライン `<script>` で書いていたため、Vercel の
+  `Content-Security-Policy: script-src 'self' https://cdn.jsdelivr.net` にブロックされていた。
+- `index.html` のインライン `<script>`（2か所）を全廃止。
+  - 起動ガード → `js/boot.js`（外部ファイル・`<script src>`）
+  - 動的 import → `js/app.js` 内の `main()` に統合し、`<script type="module" src>` で読み込む
+- インライン `<style>` を `css/boot.css` へ外部化。
+- インライン `style="..."` 属性 3 か所をクラス（`.brand-name` / `.field-gap` / `.auth-note`）へ置換。
+- `onclick=` 等のインラインイベントハンドラは**元から0件**（すべて `addEventListener`）。再確認済み。
+- `index.html` に残る `<script>` は **`src` 付きの2行のみ**。
+- CSP を変更していない（`unsafe-inline` を追加せずに済ませた）。
+
 ## v1.3.3（2026-12-02）
 
 ### 修正（フロントエンドのみ・DB/SQL変更なし）
