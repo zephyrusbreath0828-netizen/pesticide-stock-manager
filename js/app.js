@@ -1,5 +1,5 @@
 /**
- * 農薬在庫管理システム v1.3.4 — 画面ロジック
+ * 農薬在庫管理システム v1.4.0 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, DOSE_FACTOR, WEIGHT_UNIT,
@@ -1031,21 +1031,24 @@ async function viewSprayForm(root, params, id) {
   if (params.id) editing = await db.fetchSprayRecord(params.id);
   if (id !== state.renderId) return;
 
-  // 要件2：取得した件数をコンソールへ（取得件数 / フィルタ前 / フィルタ後）
   console.log('[spray] 取得件数:', cand.raw, '/ フィルタ前件数:', cand.beforeFilter,
     '/ フィルタ後件数:', cand.afterFilter, '/ lot:', cand.lotParam || '(なし)');
-  console.log('[spray] 条件:', cand.filters.join(' かつ '), '/ 除外内訳:', cand.excluded);
   if (cand.error) console.error('[spray] 候補の取得エラー:', cand.errorRaw || cand.error);
 
   const lots = cand.rows;
-  const available = lots.slice();
-  const stockOfLot = (lotId) => Number(available.find((l) => l.id === lotId)?.current_weight || 0);
   const today = db.todayJst();
   const autoLot = cand.lotFromUrl ? cand.lotFromUrl.id : '';
-  const stockOf = stockOfLot;
   const dilutionOf = (name) => dilutions.find((d) => d.product_name === name) || null;
+  const typeOfLot = (lot) => dilutionOf(lot.product_name)?.chemical_type || '';
+  const stdOfLot = (lot) => dilutionOf(lot.product_name)?.standard_dilution_min || '';
   const curStatus = editing?.record.status || '下書き';
   const isDone = curStatus === '作業完了';
+
+  // 修正時は「すでに減算済みの分」を在庫に戻して判定する
+  const alreadyUsed = (pesticideId) => editing
+    ? Number((editing.details.find((x) => x.pesticide_id === pesticideId) || {}).used_weight || 0)
+    : 0;
+  const stockKgOf = (lot) => Number(lot?.current_weight || 0) + alreadyUsed(lot?.id);
 
   const detailRows = editing ? editing.details.map((d) => ({
     pesticide_id: d.pesticide_id,
@@ -1055,46 +1058,55 @@ async function viewSprayForm(root, params, id) {
     chemical_type: d.chemical_type,
   })) : [];
   while (detailRows.length < MAX_SPRAY_ITEMS) {
-    detailRows.push({ pesticide_id: (autoLot || params.lot) && detailRows.length === 0 ? (autoLot || params.lot) : '', standard_dilution: '', actual_dilution: '', usage_count: 1, chemical_type: '' });
+    detailRows.push({
+      pesticide_id: (autoLot || params.lot) && detailRows.length === 0 ? (autoLot || params.lot) : '',
+      standard_dilution: '', actual_dilution: '', usage_count: 1, chemical_type: '',
+    });
   }
 
-  const rowHtml = (row, index) => `
+  const usedTypes = Array.from(new Set(lots.map((l) => typeOfLot(l)).filter(Boolean)));
+
+  const rowHtml = (row, index) => {
+    const lot = lots.find((l) => l.id === row.pesticide_id) || null;
+    const type = row.chemical_type || (lot ? typeOfLot(lot) : '');
+    return `
     <tr class="drug-row" data-index="${index + 1}">
       <td class="drug-no">${index + 1}</td>
       <td>
+        <select class="drug-type" name="type_${index + 1}">
+          <option value="">すべて</option>
+          ${CHEMICAL_TYPES.map((t) => `<option value="${esc(t)}" ${type === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+        </select>
+      </td>
+      <td>
         <select class="drug-select" name="pesticide_${index + 1}">
           <option value="">— 選択 —</option>
-          ${available.map((l) => {
-            const stock = Number(l.current_weight) || 0;
-            const label = `${l.product_name} (${l.lot_id}) 残量 ${num(stock, 1)} ${LOT_STOCK_UNIT}`
-              + (stock > 0 ? '' : ' — 在庫なし');
+          ${lots.filter((l) => !type || typeOfLot(l) === type).map((l) => {
+            const stockMl = stockKgOf(l) * DOSE_FACTOR;
             return `<option value="${esc(l.id)}" ${row.pesticide_id === l.id ? 'selected' : ''}
-            data-product="${esc(l.product_name)}" data-lot="${esc(l.lot_id)}"
-            data-stock="${stock}" data-dil="${dilutionOf(l.product_name)?.standard_dilution_min || ''}"
-            data-type="${esc(dilutionOf(l.product_name)?.chemical_type || '')}"
-            data-range="${dilutionOf(l.product_name)?.standard_dilution_min ? `${dilutionOf(l.product_name).standard_dilution_min}〜${dilutionOf(l.product_name).standard_dilution_max}` : ''}"
-            ${stock > 0 || l.id === autoLot ? '' : 'disabled'}
-          >${esc(label)}${l.id === autoLot ? ' ← URL指定' : ''}</option>`;
+              data-product="${esc(l.product_name)}" data-lot="${esc(l.lot_id)}"
+              data-stock="${stockKgOf(l)}" data-type="${esc(typeOfLot(l))}"
+              data-std="${stdOfLot(l)}"
+            >${esc(l.product_name)}（${esc(l.lot_id)}）</option>`;
           }).join('')}
         </select>
+      </td>
+      <td class="mono readonly-cell" data-lot-no>${esc(lot ? lot.lot_id : '—')}</td>
+      <td class="num readonly-cell" data-stock>
+        ${lot ? `${num(stockKgOf(lot) * DOSE_FACTOR, 1)} <span class="muted">${LOT_STOCK_UNIT}</span><span class="sub-mono">${num(stockKgOf(lot), 3)} kg</span>` : '—'}
       </td>
       <td><input type="number" class="drug-std" name="standard_${index + 1}" min="0" step="any" placeholder="600〜1000" value="${row.standard_dilution ?? ''}"></td>
       <td><input type="number" class="drug-act" name="actual_${index + 1}" min="1" step="any" placeholder="例：1000" value="${row.actual_dilution ?? ''}"></td>
       <td><input type="number" class="drug-count" name="count_${index + 1}" min="1" max="99" step="1" value="${row.usage_count || 1}"></td>
-      <td>
-        <select class="drug-type" name="type_${index + 1}">
-          <option value="">—</option>
-          ${CHEMICAL_TYPES.map((t) => `<option value="${t}" ${row.chemical_type === t ? 'selected' : ''}>${t}</option>`).join('')}
-        </select>
-      </td>
       <td class="num dose-cell" data-dose>—</td>
     </tr>`;
+  };
 
   root.innerHTML = `
     <div class="page-head">
       <div>
         <h2>${editing ? `防除記録の修正：${esc(editing.record.record_no)}` : '防除記録の作成'}</h2>
-        <p>防除用薬剤希釈倍率計算記録書と同じ項目です。在庫が動くのは「作業完了」にした時だけです。</p>
+        <p>薬剤種類で絞り込むと使用薬剤が切り替わります。ロット番号・現在残量・指定倍率は自動入力です。</p>
       </div>
       <div class="spacer"></div>
       <a class="btn btn-ghost" href="#/spray">一覧に戻る</a>
@@ -1122,7 +1134,7 @@ async function viewSprayForm(root, params, id) {
         </label>
         <label class="field"><span>散布液総量（L）<span class="req">必須</span></span>
           <input type="number" name="total_spray_volume_l" required min="0.01" step="any" value="${editing ? editing.record.total_spray_volume_l : ''}" placeholder="例：300">
-          <span class="help">投入薬量 = 散布液総量 ÷ 実使用倍率 で計算します。</span>
+          <span class="help">投入薬量 = 散布液量 ÷ 実使用倍率 × 1000</span>
         </label>
         <label class="field"><span>作業者<span class="req">必須</span></span>
           <input name="worker" required maxlength="60" value="${esc(editing?.record.worker || '')}" placeholder="例：佐藤 健一">
@@ -1136,14 +1148,20 @@ async function viewSprayForm(root, params, id) {
       <div class="table-wrap">
         <table class="data spray-table">
           <thead>
-            <tr><th>#</th><th>使用薬剤（ロット）</th><th>指定倍率</th><th>実使用倍率</th><th>使用回数</th><th>薬剤種類</th><th class="ta-r">投入薬量</th></tr>
+            <tr>
+              <th>#</th><th>薬剤種類</th><th>使用薬剤</th><th>ロット番号</th>
+              <th class="ta-r">現在残量</th><th>指定倍率</th><th>実使用倍率</th><th>使用回数</th>
+              <th class="ta-r">投入薬量</th>
+            </tr>
           </thead>
           <tbody id="drugBody">
             ${detailRows.map((row, index) => rowHtml(row, index)).join('')}
           </tbody>
         </table>
       </div>
-      <p class="hint">2行目以降は任意です。空欄の行は登録されません。投入薬量は mL（g）と重量単位の両方で表示します。</p>
+      <p class="hint">2行目以降は任意です。空欄の行は登録されません。ロット番号・現在残量・指定倍率は使用薬剤から自動入力されます（変更できません）。</p>
+
+      <div class="stock-warning" id="stockWarning" hidden></div>
 
       <label class="field" style="margin-top:14px"><span>備考</span>
         <input name="remarks" maxlength="200" value="${esc(editing?.record.remarks || '')}" placeholder="例：うどんこ病予防">
@@ -1154,50 +1172,13 @@ async function viewSprayForm(root, params, id) {
         <button class="btn" type="button" id="sheetPreviewBtn">帳票プレビュー</button>
         <a class="btn btn-ghost" href="#/spray">キャンセル</a>
       </div>
-      <div class="lot-candidates" id="lotCand">
-        <div class="lot-cand-head">
-          <span>薬剤候補</span>
-          <b class="${cand.afterFilter ? '' : 'is-error'}">防除可能ロット数：${cand.afterFilter} 件</b>
-          <span class="muted">取得 ${cand.raw} 件 ／ フィルタ前 ${cand.beforeFilter} 件 ／ フィルタ後 ${cand.afterFilter} 件</span>
-        </div>
-
-        <div class="lot-cand-cols">
-          <div><span>取得件数</span><b>${cand.raw}</b></div>
-          <div><span>フィルタ前件数</span><b>${cand.beforeFilter}</b></div>
-          <div><span>フィルタ後件数</span><b class="${cand.afterFilter ? '' : 'is-error'}">${cand.afterFilter}</b></div>
-          <div><span>除外（状態）</span><b>${cand.excluded.status}</b></div>
-          <div><span>除外（在庫0）</span><b>${cand.excluded.weight}</b></div>
-          <div><span>除外（期限切れ）</span><b>${cand.excluded.expired}</b></div>
-        </div>
-
-        <div class="lot-cand-cond"><span>現在の条件</span><code>${cand.filters.map((f) => esc(f)).join(' かつ ')}</code></div>
-        <div class="lot-cand-cond"><span>lot パラメータ</span><code>${esc(cand.lotParam || '(なし)')}</code></div>
-        ${cand.lotNote ? `<div class="lot-cand-cond"><span>URL指定</span><code class="${cand.lotOutOfCondition ? 'is-error' : ''}">${esc(cand.lotNote)}</code></div>` : ''}
-
-        ${cand.error ? `
-          <div class="lot-cand-empty">
-            <strong>候補を取得できませんでした</strong>
-            <div class="lot-cand-cond"><span>エラー</span><code class="is-error">${esc(cand.error)}</code></div>
-            ${cand.errorRaw ? `<div class="lot-cand-cond"><span>取得エラー内容</span><code class="is-error">${esc(cand.errorRaw)}</code></div>` : ''}
-            <div class="lot-cand-cond"><span>リクエスト</span><code>${esc(cand.query.split('\n')[0])}</code></div>
-            <p class="hint">ログイン状態（セッション切れ）やビューの権限（RLS）を確認してください。</p>
-          </div>`
-        : !cand.afterFilter ? `
-          <div class="lot-cand-empty">
-            <strong>条件に合う在庫がありません（0 件）</strong>
-            <div class="lot-cand-cond"><span>v_inventory 全件</span><code>${cand.raw} 件</code></div>
-            <div class="lot-cand-cond"><span>状態の内訳</span><code>${esc(Object.keys(cand.byStatus).length ? Object.entries(cand.byStatus).map(([k, v]) => `${k}:${v}`).join(' / ') : '—')}</code></div>
-            <p class="hint">「農薬一覧」で status が「未使用」または「使用中」かつ在庫が残っているか確認してください。</p>
-          </div>` : ''}
-      </div>
-
-      <p class="hint" style="margin-top:10px">「帳票プレビュー」は入力中の内容をそのまま帳票（A4縦）で確認できます。印刷・PDF保存ができます。</p>
+      <p class="hint" style="margin-top:10px" id="gateNote">「帳票プレビュー」は入力中の内容をそのまま帳票（A4縦）で確認できます。残量不足があると保存・PDF出力はできません。</p>
       <p class="hint" id="stockHint">状態「作業完了」で保存した時だけ、在庫の減算・使用履歴の生成・使用台帳への反映を行います。</p>
 
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.3.3 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.4.0 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -1208,45 +1189,130 @@ async function viewSprayForm(root, params, id) {
           <div><span>エラー</span><b class="${cand.error ? 'is-error' : ''}">${cand.error ? esc(cand.error) : 'なし'}</b></div>
         </div>
         <div class="debug-row"><span>候補取得SQL</span><code>${esc(cand.query.replace(/\n/g, ' ⏎ '))}</code></div>
-        <div class="debug-row"><span>フィルタ条件</span><code>${cand.filters.map((f) => esc(f)).join(' かつ ')}</code></div>
-        <div class="debug-row"><span>除外内訳</span><code>${esc(JSON.stringify(cand.excluded))}</code></div>
+        <div class="debug-row"><span>フィルタ条件</span><code>${(cand.filters || []).map((f) => esc(f)).join(' かつ ')}</code></div>
         <div class="debug-row"><span>lot パラメータ</span><code>${esc(cand.lotParam || '(なし)')}</code></div>
-        <div class="debug-row"><span>状態の内訳</span><code>${esc(JSON.stringify(cand.byStatus))}</code></div>
+        <div class="debug-row"><span>状態の内訳</span><code>${esc(JSON.stringify(cand.byStatus || {}))}</code></div>
         <div class="debug-row"><span>今日（JST）</span><code>${esc(today)}</code></div>
-        ${cand.errorRaw ? `<div class="debug-row"><span>取得エラー内容</span><code class="is-error">${esc(cand.errorRaw)}</code></div>` : ''}
       </div>
     </form>
   `;
 
   const form = $('#sprayForm', root);
-  const recalc = () => {
-    const total = Number(form.total_spray_volume_l.value);
-    $$('.drug-row', root).forEach((tr) => {
-      const act = Number($('.drug-act', tr).value);
-      const cell = $('[data-dose]', tr);
-      if (!total || !act) { cell.textContent = '—'; return; }
-      const used = total / act;
-      cell.innerHTML = `${num(used * DOSE_FACTOR, 1)} <span class="muted">mL/g</span><span class="sub-mono">${num(used)} ${WEIGHT_UNIT}</span>`;
-    });
+  const rows = () => $$('.drug-row', root);
+  const lotOfRow = (tr) => lots.find((l) => l.id === tr.querySelector('.drug-select').value) || null;
+
+  /** 行のロット番号・現在残量・指定倍率を自動入力 */
+  const syncRow = (tr) => {
+    const lot = lotOfRow(tr);
+    tr.querySelector('[data-lot-no]').textContent = lot ? lot.lot_id : '—';
+    const stockCell = tr.querySelector('[data-stock]');
+    if (lot) {
+      const kg = stockKgOf(lot);
+      stockCell.innerHTML = `${num(kg * DOSE_FACTOR, 1)} <span class="muted">${LOT_STOCK_UNIT}</span>`
+        + `<span class="sub-mono">${num(kg, 3)} kg</span>`;
+    } else {
+      stockCell.textContent = '—';
+    }
+    const std = tr.querySelector('.drug-std');
+    if (lot && !std.value) std.value = stdOfLot(lot) || '';
+    if (lot) std.placeholder = stdOfLot(lot) ? `標準 ${stdOfLot(lot)}` : '600〜1000';
   };
 
-  $$('.drug-select', root).forEach((select) => {
-    select.addEventListener('change', () => {
-      const option = select.selectedOptions[0];
-      const tr = select.closest('tr');
-      if (option && option.value) {
-        const range = option.dataset.range;
-        if (!$('.drug-std', tr).value && option.dataset.dil) $('.drug-std', tr).value = option.dataset.dil;
-        if (!$('.drug-type', tr).value && option.dataset.type) $('.drug-type', tr).value = option.dataset.type;
-        $('.drug-std', tr).placeholder = range || '指定倍率';
+  /** 薬剤種類で使用薬剤の選択肢を差し替える */
+  const applyTypeFilter = (tr) => {
+    const sel = tr.querySelector('.drug-select');
+    const type = tr.querySelector('.drug-type').value;
+    const keep = sel.value;
+    const list = lots.filter((l) => !type || typeOfLot(l) === type);
+    sel.innerHTML = '<option value="">— 選択 —</option>' + list.map((l) => `
+      <option value="${esc(l.id)}" data-product="${esc(l.product_name)}" data-lot="${esc(l.lot_id)}"
+        data-stock="${stockKgOf(l)}" data-type="${esc(typeOfLot(l))}" data-std="${stdOfLot(l)}"
+      >${esc(l.product_name)}（${esc(l.lot_id)}）</option>`).join('');
+    sel.value = list.some((l) => l.id === keep) ? keep : '';
+    syncRow(tr);
+  };
+
+  /** 投入薬量の計算・残量判定・ボタンの可否 */
+  const recalc = () => {
+    const total = Number(form.total_spray_volume_l.value);
+    let shortageCount = 0;
+    const notes = [];
+
+    rows().forEach((tr) => {
+      const act = Number(tr.querySelector('.drug-act').value);
+      const cell = tr.querySelector('[data-dose]');
+      const stockCell = tr.querySelector('[data-stock]');
+      const lot = lotOfRow(tr);
+      tr.classList.remove('is-short');
+      stockCell.classList.remove('is-short-cell');
+
+      if (!total || !act || !lot) {
+        cell.textContent = '—';
+        if (lot) {
+          // 実使用倍率が未入力でも残量は出す
+        }
+        return;
       }
-      recalc();
+
+      const usedMl = (total / act) * DOSE_FACTOR;
+      const stockMl = stockKgOf(lot) * DOSE_FACTOR;
+      cell.innerHTML = `${num(usedMl, 1)} <span class="muted">mL/g</span>`
+        + `<span class="sub-mono">${num(total / act, 3)} kg</span>`;
+
+      if (usedMl > stockMl + 0.05) {
+        shortageCount += 1;
+        const lack = usedMl - stockMl;
+        tr.classList.add('is-short');
+        stockCell.classList.add('is-short-cell');
+        stockCell.insertAdjacentHTML('beforeend', `
+          <span class="short-tag">残量不足</span>
+          <span class="short-detail">必要量 ${num(usedMl, 1)} ／ 在庫量 ${num(stockMl, 1)} ／ 不足 ${num(lack, 1)}</span>`);
+        notes.push(`${lot.product_name}（${lot.lot_id}）：必要 ${num(usedMl, 1)} / 在庫 ${num(stockMl, 1)} / 不足 ${num(lack, 1)} mL`);
+      }
     });
+
+    const warn = $('#stockWarning', root);
+    if (shortageCount) {
+      warn.hidden = false;
+      warn.innerHTML = `<strong>残量不足の薬剤が ${shortageCount} 件あります</strong>`
+        + `<ul>${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>`
+        + '<p>在庫を追加するか、散布液量・実使用倍率を見直してください。残量不足がある間は、帳票プレビュー・PDF出力・保存はできません。</p>';
+    } else {
+      warn.hidden = true;
+      warn.innerHTML = '';
+    }
+
+    const blocked = shortageCount > 0;
+    const previewBtn = $('#sheetPreviewBtn', root);
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (previewBtn) {
+      previewBtn.disabled = blocked;
+      previewBtn.title = blocked ? '残量不足の薬剤があるため帳票プレビューはできません' : '';
+    }
+    if (submitBtn) {
+      submitBtn.disabled = blocked;
+      submitBtn.title = blocked ? '残量不足の薬剤があるため保存はできません' : '';
+    }
+    const gate = $('#gateNote', root);
+    if (gate) {
+      gate.textContent = blocked
+        ? '残量不足があるため、帳票プレビュー・PDF出力・保存はできません。'
+        : '「帳票プレビュー」は入力中の内容をそのまま帳票（A4縦）で確認できます。';
+      gate.classList.toggle('is-error', blocked);
+    }
+    return shortageCount;
+  };
+
+  // 初期表示：各行の自動入力を反映
+  rows().forEach((tr) => { syncRow(tr); });
+
+  rows().forEach((tr) => {
+    tr.querySelector('.drug-type').addEventListener('change', () => { applyTypeFilter(tr); recalc(); });
+    tr.querySelector('.drug-select').addEventListener('change', () => { syncRow(tr); recalc(); });
   });
   form.addEventListener('input', recalc);
   recalc();
 
-  // 状態を変えたら注記とボタン文言を切り替える
   if (form.status) {
     form.status.addEventListener('change', () => {
       const note = $('#statusNote');
@@ -1257,28 +1323,27 @@ async function viewSprayForm(root, params, id) {
           ? 'この状態で保存すると、在庫の減算・使用履歴の生成・使用台帳への反映を行います。'
           : '状態「作業完了」で保存した時だけ、在庫の減算・使用履歴の生成・使用台帳への反映を行います。';
       }
-      recalc();
     });
   }
 
-  // 入力内容をそのまま帳票にする（保存前でも確認できる）
   const collect = () => {
     const details = [];
     for (let i = 1; i <= MAX_SPRAY_ITEMS; i += 1) {
       const select = form[`pesticide_${i}`];
       if (!select || !select.value) continue;
-      const option = select.selectedOptions[0];
+      const lot = lots.find((l) => l.id === select.value) || null;
       const act = Number(form[`actual_${i}`].value);
       const total = Number(form.total_spray_volume_l.value);
       details.push({
         pesticide_id: select.value,
-        product_name: option?.dataset.product || '',
-        lot_id: option?.dataset.lot || '',
+        product_name: lot ? lot.product_name : '',
+        lot_id: lot ? lot.lot_id : '',
         standard_dilution: form[`standard_${i}`].value ? Number(form[`standard_${i}`].value) : null,
         actual_dilution: act || null,
         usage_count: Number(form[`count_${i}`].value) || 1,
         chemical_type: form[`type_${i}`].value || '',
         used_weight: act > 0 && total > 0 ? total / act : 0,
+        stock_kg: lot ? stockKgOf(lot) : 0,
       });
     }
     return {
@@ -1299,6 +1364,10 @@ async function viewSprayForm(root, params, id) {
   };
 
   $('#sheetPreviewBtn', root).addEventListener('click', () => {
+    if (recalc() > 0) {
+      toast('残量不足の薬剤があるため、帳票プレビューはできません。', 'err');
+      return;
+    }
     const { record, details } = collect();
     if (!details.length) { toast('薬剤を1つ以上選択すると帳票をプレビューできます。', 'err'); return; }
     openSheetPreview(record, details);
@@ -1310,6 +1379,12 @@ async function viewSprayForm(root, params, id) {
     const okEl = $('#sprayResult');
     errEl.hidden = true;
     okEl.hidden = true;
+
+    if (recalc() > 0) {
+      errEl.textContent = '残量不足の薬剤があります。保存できません。';
+      errEl.hidden = false;
+      return;
+    }
 
     const details = [];
     for (let i = 1; i <= MAX_SPRAY_ITEMS; i += 1) {
@@ -1337,19 +1412,6 @@ async function viewSprayForm(root, params, id) {
     if (!(total > 0)) { errEl.textContent = '散布液総量を入力してください。'; errEl.hidden = false; return; }
 
     const status = form.status ? form.status.value : curStatus;
-
-    // 在庫チェックは「作業完了」にする時だけ（それ以外は在庫が動かないため）
-    if (status === '作業完了') {
-      const over = details.find((d) => {
-        const stock = stockOfLot(d.pesticide_id) + (editing ? Number(editing.details.find((x) => x.pesticide_id === d.pesticide_id)?.used_weight || 0) : 0);
-        return total / d.actual_dilution > stock + 0.0005;
-      });
-      if (over) {
-        errEl.textContent = '投入薬量が現在の在庫量を超えています。在庫量か実使用倍率を確認してください。';
-        errEl.hidden = false;
-        return;
-      }
-    }
 
     const header = {
       id: editing ? editing.record.id : null,
@@ -1388,9 +1450,13 @@ async function viewSprayForm(root, params, id) {
         form.reset();
         form.spray_date.value = todayISO();
         if (form.status) form.status.value = '下書き';
-        $$('.drug-select', root).forEach((s) => { s.value = ''; });
-        $$('.drug-act, .drug-std', root).forEach((i) => { i.value = ''; });
-        $$('[data-dose]', root).forEach((c) => { c.textContent = '—'; });
+        rows().forEach((tr) => {
+          tr.querySelector('.drug-type').value = '';
+          applyTypeFilter(tr);
+          tr.querySelector('.drug-act').value = '';
+          tr.querySelector('.drug-std').value = '';
+        });
+        recalc();
       }
     } catch (err) {
       errEl.textContent = err.message;
@@ -2221,7 +2287,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.3.4" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.4.0" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2405,7 +2471,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.3.4';
+      const version = $('#bkVersion')?.value.trim() || '1.4.0';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
