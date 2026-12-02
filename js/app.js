@@ -1,9 +1,9 @@
 /**
- * 農薬在庫管理システム v1.3.0 — 画面ロジック
+ * 農薬在庫管理システム v1.3.1 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, DOSE_FACTOR, WEIGHT_UNIT,
-         SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE } from './config.js';
+         SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE, LOT_STOCK_UNIT } from './config.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
 
@@ -1023,13 +1023,18 @@ async function viewSpray(root, params, id) {
 
 /* ---------------------------------------------------------------- 防除記録の作成・編集 */
 async function viewSprayForm(root, params, id) {
-  const [lots, dilutions] = await Promise.all([db.fetchLotsForUsage(), db.fetchDilutions()]);
+  const [cand, dilutions] = await Promise.all([db.fetchSprayCandidates(), db.fetchDilutions()]);
   let editing = null;
   if (params.id) editing = await db.fetchSprayRecord(params.id);
   if (id !== state.renderId) return;
 
-  const available = lots.filter((l) => Number(l.current_weight) > 0);
-  const stockOf = (lotId) => Number(available.find((l) => l.id === lotId)?.current_weight || 0);
+  const lots = cand.rows;
+  // 在庫 0 のロットも状態が「未使用／使用中」なら候補に出す（選択不可として表示）
+  const available = lots.slice();
+  const stockOfLot = (lotId) => Number(available.find((l) => l.id === lotId)?.current_weight || 0);
+  console.info('[spray] 防除可能ロット数:', cand.total, '/ 状態内訳:', cand.byStatus, '/ 条件:', cand.condition);
+  if (cand.error) console.error('[spray] 候補の取得エラー:', cand.error);
+  const stockOf = stockOfLot;
   const dilutionOf = (name) => dilutions.find((d) => d.product_name === name) || null;
   const curStatus = editing?.record.status || '下書き';
   const isDone = curStatus === '作業完了';
@@ -1051,12 +1056,18 @@ async function viewSprayForm(root, params, id) {
       <td>
         <select class="drug-select" name="pesticide_${index + 1}">
           <option value="">— 選択 —</option>
-          ${available.map((l) => `<option value="${esc(l.id)}" ${row.pesticide_id === l.id ? 'selected' : ''}
+          ${available.map((l) => {
+            const stock = Number(l.current_weight) || 0;
+            const label = `${l.product_name} (${l.lot_id}) 残量 ${num(stock, 1)} ${LOT_STOCK_UNIT}`
+              + (stock > 0 ? '' : ' — 在庫なし');
+            return `<option value="${esc(l.id)}" ${row.pesticide_id === l.id ? 'selected' : ''}
             data-product="${esc(l.product_name)}" data-lot="${esc(l.lot_id)}"
-            data-stock="${l.current_weight}" data-dil="${dilutionOf(l.product_name)?.standard_dilution_min || ''}"
+            data-stock="${stock}" data-dil="${dilutionOf(l.product_name)?.standard_dilution_min || ''}"
             data-type="${esc(dilutionOf(l.product_name)?.chemical_type || '')}"
             data-range="${dilutionOf(l.product_name)?.standard_dilution_min ? `${dilutionOf(l.product_name).standard_dilution_min}〜${dilutionOf(l.product_name).standard_dilution_max}` : ''}"
-          >${esc(l.product_name)}（${esc(l.lot_id)}／残 ${num(l.current_weight)}）</option>`).join('')}
+            ${stock > 0 ? '' : 'disabled'}
+          >${esc(label)}</option>`;
+          }).join('')}
         </select>
       </td>
       <td><input type="number" class="drug-std" name="standard_${index + 1}" min="0" step="any" placeholder="600〜1000" value="${row.standard_dilution ?? ''}"></td>
@@ -1135,6 +1146,26 @@ async function viewSprayForm(root, params, id) {
         <button class="btn" type="button" id="sheetPreviewBtn">帳票プレビュー</button>
         <a class="btn btn-ghost" href="#/spray">キャンセル</a>
       </div>
+      <div class="lot-candidates" id="lotCand">
+        <div class="lot-cand-head">
+          <span>薬剤候補</span>
+          <b class="${lots.length ? '' : 'is-error'}">防除可能ロット数：${cand.total} 件</b>
+          ${cand.stockless ? `<span class="muted">（うち在庫 0：${cand.stockless} 件・選択不可）</span>` : ''}
+          <span class="spacer"></span>
+          <span class="muted">${cand.fallback ? '状態の値が想定外のため、除外状態のみで抽出しました' : ''}</span>
+        </div>
+        <div class="lot-cand-cond"><span>抽出条件</span><code>${esc(cand.condition)}</code></div>
+        ${!lots.length ? `
+          <div class="lot-cand-empty">
+            <strong>選択できる在庫がありません（0 件）</strong>
+            <div class="lot-cand-cond"><span>抽出条件</span><code>${esc(cand.condition)}</code></div>
+            <div class="lot-cand-cond"><span>v_inventory 全件</span><code>${cand.inventoryTotal === null ? '取得できませんでした' : `${cand.inventoryTotal} 件`}</code></div>
+            <div class="lot-cand-cond"><span>状態の内訳</span><code>${esc(Object.keys(cand.byStatus).length ? Object.entries(cand.byStatus).map(([k, v]) => `${k}:${v}`).join(' / ') : '—')}</code></div>
+            ${cand.error ? `<div class="lot-cand-cond"><span>エラー</span><code class="is-error">${esc(cand.error)}</code></div>` : ''}
+            <p class="hint">「農薬一覧」で状態が「未使用」または「使用中」の在庫があるか確認してください。</p>
+          </div>` : ''}
+      </div>
+
       <p class="hint" style="margin-top:10px">「帳票プレビュー」は入力中の内容をそのまま帳票（A4縦）で確認できます。印刷・PDF保存ができます。</p>
       <p class="hint" id="stockHint">状態「作業完了」で保存した時だけ、在庫の減算・使用履歴の生成・使用台帳への反映を行います。</p>
     </form>
@@ -1263,7 +1294,7 @@ async function viewSprayForm(root, params, id) {
     // 在庫チェックは「作業完了」にする時だけ（それ以外は在庫が動かないため）
     if (status === '作業完了') {
       const over = details.find((d) => {
-        const stock = stockOf(d.pesticide_id) + (editing ? Number(editing.details.find((x) => x.pesticide_id === d.pesticide_id)?.used_weight || 0) : 0);
+        const stock = stockOfLot(d.pesticide_id) + (editing ? Number(editing.details.find((x) => x.pesticide_id === d.pesticide_id)?.used_weight || 0) : 0);
         return total / d.actual_dilution > stock + 0.0005;
       });
       if (over) {
@@ -2143,7 +2174,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.3.0" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.3.1" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2327,7 +2358,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.3.0';
+      const version = $('#bkVersion')?.value.trim() || '1.3.1';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();

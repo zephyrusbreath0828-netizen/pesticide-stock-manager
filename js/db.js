@@ -7,7 +7,7 @@
  */
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './env.js';
-import { LOW_STOCK_RATIO } from './config.js';
+import { LOW_STOCK_RATIO, LOT_SELECTABLE_STATUSES, LOT_EXCLUDED_STATUSES } from './config.js';
 
 export const isConfigured = !!SUPABASE_URL && !!SUPABASE_ANON_KEY;
 
@@ -223,11 +223,79 @@ export async function fetchLot(id) {
   return { lot, usages };
 }
 
+/** 抽出条件の説明（画面にそのまま出す） */
+export function describeLotCondition() {
+  return `status が ${LOT_SELECTABLE_STATUSES.map((s) => `「${s}」`).join(' または ')}`
+    + ` ／ 除外：${LOT_EXCLUDED_STATUSES.map((s) => `「${s}」`).join('・')}`;
+}
+
+const LOT_COLUMNS = 'id, lot_id, product_name, current_weight, initial_weight, '
+  + 'expiry_date, days_left, status, container_type, chemical_type:ingredient';
+
+function lotQuery() {
+  return supabase.from('v_inventory')
+    .select(LOT_COLUMNS)
+    .in('status', LOT_SELECTABLE_STATUSES)
+    .order('expiry_date', { ascending: true })
+    .order('lot_id', { ascending: true });
+}
+
+/** 防除記録・使用履歴で選べるロット（status が 未使用 / 使用中 のみ） */
 export async function fetchLotsForUsage() {
-  return rows(supabase.from('v_inventory')
-    .select('id, lot_id, product_name, current_weight, initial_weight, expiry_date, days_left, status, chemical_type:ingredient')
-    .neq('status', '廃棄')
-    .order('expiry_date', { ascending: true }));
+  return rows(lotQuery());
+}
+
+/**
+ * 防除記録の薬剤候補を「診断情報つき」で返す。
+ * 0 件だったときに、抽出条件・全件数・状態の内訳を画面へ出せるようにする。
+ */
+export async function fetchSprayCandidates() {
+  const out = {
+    rows: [], total: 0, stockless: 0,
+    inventoryTotal: null, byStatus: {}, condition: describeLotCondition(),
+    error: null, fallback: false,
+  };
+
+  try {
+    const list = await rows(lotQuery());
+    out.rows = list;
+    out.total = list.length;
+    out.stockless = list.filter((r) => !(Number(r.current_weight) > 0)).length;
+  } catch (err) {
+    out.error = err.message || String(err);
+  }
+
+  // 状態の内訳（診断用）と、状態違いで 0 件だった場合の救済
+  try {
+    const all = await rows(supabase.from('v_inventory').select('status, current_weight').limit(5000));
+    out.inventoryTotal = all.length;
+    all.forEach((r) => {
+      const k = r.status || '(空)';
+      out.byStatus[k] = (out.byStatus[k] || 0) + 1;
+    });
+
+    if (!out.error && out.rows.length === 0 && all.length > 0) {
+      // 状態の値が想定と違う DB でも候補が消えないようにする（除外状態だけを外す）
+      const relaxed = all
+        .filter((r) => !LOT_EXCLUDED_STATUSES.includes(r.status))
+        .map((r) => r);
+      if (relaxed.length) {
+        const again = await rows(supabase.from('v_inventory')
+          .select(LOT_COLUMNS)
+          .not('status', 'in', `(${LOT_EXCLUDED_STATUSES.join(',')})`)
+          .order('expiry_date', { ascending: true })
+          .order('lot_id', { ascending: true }));
+        if (again.length) {
+          out.rows = again;
+          out.total = again.length;
+          out.stockless = again.filter((r) => !(Number(r.current_weight) > 0)).length;
+          out.fallback = true;
+        }
+      }
+    }
+  } catch (_) { /* 診断は失敗しても致命的ではない */ }
+
+  return out;
 }
 
 export async function fetchDilutions() {

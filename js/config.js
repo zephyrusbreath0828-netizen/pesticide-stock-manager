@@ -3,7 +3,7 @@
  */
 
 /** アプリのバージョン（画面表示用） */
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION = '1.3.1';
 
 /** 在庫不足と判定する割合（初期重量に対する現在重量）。DB 側の 0.2 と揃える。 */
 export const LOW_STOCK_RATIO = 0.2;
@@ -41,3 +41,13 @@ export const SPRAY_STATUS_NOTE = {
   '承認済': '在庫・使用履歴はまだ更新されません。',
   '作業完了': '保存すると在庫を減算し、使用履歴と使用台帳へ反映します。',
 };
+
+/* ---------------- 防除記録で選べるロット（v1.3.1） ---------------- */
+/** 散布に使える在庫の状態（この2つだけ候補にする） */
+export const LOT_SELECTABLE_STATUSES = ['未使用', '使用中'];
+
+/** 候補から外す状態 */
+export const LOT_EXCLUDED_STATUSES = ['使用済', '廃棄', '期限切れ'];
+
+/** プルダウンの単位表記（在庫の重量単位に合わせる） */
+export const LOT_STOCK_UNIT = 'mL/g';
