@@ -3,7 +3,7 @@
  */
 
 /** アプリのバージョン（画面表示用） */
-export const APP_VERSION = '1.2.1';
+export const APP_VERSION = '1.2.2';
 
 /** 在庫不足と判定する割合（初期重量に対する現在重量）。DB 側の 0.2 と揃える。 */
 export const LOW_STOCK_RATIO = 0.2;

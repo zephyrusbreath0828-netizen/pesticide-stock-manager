@@ -1,5 +1,5 @@
 /**
- * 農薬在庫管理システム v1.2.1 — 画面ロジック
+ * 農薬在庫管理システム v1.2.2 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, DOSE_FACTOR, WEIGHT_UNIT } from './config.js';
@@ -25,6 +25,8 @@ const TITLES = {
 };
 
 const state = { session: null, route: 'dashboard', params: {}, renderId: 0, cache: {} };
+
+const INV_LABELS = { product: '品名', lot: 'ロットID', location: '保管場所', status: '状態', level: '有効期限' };
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -411,22 +413,59 @@ async function viewDashboard() {
 }
 
 /* ---------------------------------------------------------------- 農薬一覧 */
+const INV_FILTER_KEYS = ['product', 'lot', 'location', 'status', 'level'];
+
+/** 初期検索条件は「すべて空」を明示的に作る（画面に残る値を持ち込まない） */
+function readInventoryFilters(params = {}) {
+  const f = {};
+  INV_FILTER_KEYS.forEach((key) => {
+    const raw = params[key];
+    f[key] = raw === undefined || raw === null ? '' : String(raw);
+  });
+  return f;
+}
+
+function filterRows(items, filters) {
+  // サーバ側で絞り込み済み。ここは「画面側で落としていないか」を数えるための最終確認。
+  return items;
+}
+
 async function viewInventory(root, params, id) {
-  const filters = {
-    product: params.product || '',
-    lot: params.lot || '',
-    location: params.location || '',
-    status: params.status || '',
-    level: params.level || '',
-  };
-  const items = await db.fetchInventory(filters);
+  const filters = readInventoryFilters(params);
+  const started = performance.now();
+  let detail = { rows: [], total: 0 };
+  let error = null;
+
+  try {
+    detail = await db.fetchInventoryDetailed(filters);
+  } catch (err) {
+    error = err;
+  }
   if (id !== state.renderId) return;
+
+  const items = filterRows(detail.rows, filters);
+  const acquired = error ? 0 : detail.total;
+  const shown = items.length;
+  const ms = Math.round(performance.now() - started);
+
+  // 要件2: 取得件数とフィルタ後件数をコンソールへ出す
+  console.log('[inventory] 取得件数:', acquired, '/ フィルタ後件数:', shown, '/ 条件:', db.describeInventoryFilters(filters));
+  if (error) console.error('[inventory] 取得エラー:', error.code || '', error.message);
+
+  const filterChips = INV_FILTER_KEYS
+    .filter((k) => String(filters[k] || '').trim() !== '')
+    .map((k) => `<span class="chip" data-flag="low">${esc(INV_LABELS[k])}: ${esc(filters[k])}</span>`)
+    .join(' ');
+
+  const counts = error
+    ? '<b class="is-error">取得できませんでした</b>'
+    : `取得 <b>${acquired}</b> 件 ／ 表示 <b>${shown}</b> 件`;
 
   root.innerHTML = `
     <div class="page-head">
       <div>
         <h2>農薬一覧</h2>
-        <p>${items.length} 件 ／ 在庫量は入荷重量から使用量の累計を引いて自動計算しています。</p>
+        <p class="count-line">${counts}${filterChips ? ` ／ ${filterChips}` : ''}</p>
       </div>
       <div class="spacer"></div>
       <button class="btn" type="button" data-action="import">Excel取込</button>
@@ -455,12 +494,18 @@ async function viewInventory(root, params, id) {
       </label>
       <div class="filter-actions">
         <button class="btn btn-sm btn-primary" type="submit">絞り込む</button>
-        <a class="btn btn-sm btn-ghost" href="#/inventory">解除</a>
+        <button class="btn btn-sm btn-ghost" type="button" id="invReset">解除</button>
       </div>
     </form>
 
     <div class="card table-card">
-      ${items.length ? `
+      ${error ? `
+        <div class="empty">
+          <strong>一覧を取得できませんでした</strong>
+          ${esc(error.message)}${error.code ? `<span class="sub-mono">（${esc(error.code)}）</span>` : ''}
+          <div style="margin-top:12px"><button class="btn btn-sm" type="button" id="invRetry">再試行</button></div>
+        </div>`
+      : items.length ? `
         <table class="data">
           <thead>
             <tr><th>品名</th><th>ロットID</th><th>保管場所</th><th>有効期限</th><th class="ta-r">現在在庫量</th><th>状態</th></tr>
@@ -476,7 +521,35 @@ async function viewInventory(root, params, id) {
                 <td data-label="状態">${statusChip(row.status)}</td>
               </tr>`).join('')}
           </tbody>
-        </table>` : '<div class="empty">条件に合う農薬がありません。<a href="#/register">農薬を登録する</a></div>'}
+        </table>`
+      : acquired > 0 ? `
+        <div class="empty">
+          <strong>条件に合う農薬がありません（取得 ${acquired} 件 / 表示 0 件）</strong>
+          絞り込み条件を変えるか「解除」を押すと全 ${acquired} 件が表示されます。
+        </div>`
+      : `
+        <div class="empty">
+          <strong>農薬が登録されていません</strong>
+          データベースには 0 件です。<a href="#/register">農薬を登録する</a>か、Excel取込をお使いください。
+        </div>`}
+    </div>
+
+    <div class="card debug-panel" id="invDebug">
+      <div class="debug-head">
+        <strong>デバッグ情報</strong>
+        <span class="muted">v1.2.2 ／ 農薬一覧</span>
+        <span class="spacer"></span>
+        <span class="muted">${new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' })}</span>
+      </div>
+      <div class="debug-grid">
+        <div><span>取得件数（サーバ）</span><b class="${error ? 'is-error' : ''}">${error ? 'エラー' : `${acquired} 件`}</b></div>
+        <div><span>表示件数（画面）</span><b class="${!error && acquired > 0 && shown === 0 ? 'is-error' : ''}">${shown} 件</b></div>
+        <div><span>応答時間</span><b>${ms} ms</b></div>
+        <div><span>エラー</span><b class="${error ? 'is-error' : ''}">${error ? esc(`${error.code || ''} ${error.message}`) : 'なし'}</b></div>
+      </div>
+      <div class="debug-row"><span>フィルタ条件</span><code>${esc(db.describeInventoryFilters(filters))}</code></div>
+      <div class="debug-row"><span>フィルタ値（生）</span><code>${esc(JSON.stringify(filters))}</code></div>
+      <div class="debug-row"><span>テーブル</span><code>public.v_inventory（select * , count: exact）</code></div>
     </div>
   `;
 
@@ -484,12 +557,27 @@ async function viewInventory(root, params, id) {
     event.preventDefault();
     const form = event.currentTarget;
     const qs = new URLSearchParams();
-    ['product', 'lot', 'location', 'status', 'level'].forEach((key) => {
-      const value = form[key].value.trim();
+    INV_FILTER_KEYS.forEach((key) => {
+      const value = String(form[key] ? form[key].value : '').trim();
       if (value) qs.set(key, value);
     });
     location.hash = `#/inventory${qs.toString() ? `?${qs}` : ''}`;
   });
+
+  // 要件4: 解除は画面上の入力もハッシュも全フィルタ空文字へ戻す
+  $('#invReset', root).addEventListener('click', () => {
+    const form = $('#invFilter', root);
+    if (form) {
+      INV_FILTER_KEYS.forEach((key) => {
+        if (form[key]) form[key].value = '';
+      });
+    }
+    const target = '#/inventory';
+    if (location.hash === target) route();
+    else location.hash = target;
+  });
+
+  if ($('#invRetry', root)) $('#invRetry', root).addEventListener('click', () => route());
 }
 
 async function openLot(lotId) {
@@ -1740,7 +1828,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.2.1" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.2.2" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -1924,7 +2012,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.2.1';
+      const version = $('#bkVersion')?.value.trim() || '1.2.2';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();

@@ -130,19 +130,91 @@ export async function fetchDashboard() {
   return { metrics, alerts, sprays, recent };
 }
 
-export async function fetchInventory({ product = '', lot = '', location = '', status = '', level = '' } = {}) {
-  let query = supabase.from('v_inventory').select('*').order('expiry_date', { ascending: true });
-  if (product) query = query.ilike('product_name', `%${product}%`);
-  if (lot) query = query.ilike('lot_id', `%${lot}%`);
-  if (location) query = query.ilike('storage_location', `%${location}%`);
-  if (status) query = query.eq('status', status);
-  if (level === 'expired') query = query.lt('days_left', 0);
-  if (level === 'd30') query = query.gte('days_left', 0).lte('days_left', 30);
-  if (level === 'd90') query = query.gte('days_left', 0).lte('days_left', 90);
-  if (level === 'd180') query = query.gte('days_left', 0).lte('days_left', 180);
-  if (level === 'ok') query = query.gt('days_left', 180);
-  if (level === 'low') query = query.eq('is_low_stock', true);
-  return rows(query);
+/**
+ * 農薬一覧の取得条件を組み立てる。
+ * 「空文字は条件にしない」ことをここで保証する（初期表示で 0 件になる事故を防ぐ）。
+ */
+function inventoryQuery({ product = '', lot = '', location = '', status = '', level = '' } = {}) {
+  let query = supabase.from('v_inventory').select('*', { count: 'exact' });
+  const p = String(product || '').trim();
+  const l = String(lot || '').trim();
+  const loc = String(location || '').trim();
+  const st = String(status || '').trim();
+  const lv = String(level || '').trim();
+
+  if (p) query = query.ilike('product_name', `%${p}%`);
+  if (l) query = query.ilike('lot_id', `%${l}%`);
+  if (loc) query = query.ilike('storage_location', `%${loc}%`);
+  if (st) query = query.eq('status', st);
+  if (lv === 'expired') query = query.lt('days_left', 0);
+  else if (lv === 'd30') query = query.gte('days_left', 0).lte('days_left', 30);
+  else if (lv === 'd90') query = query.gte('days_left', 0).lte('days_left', 90);
+  else if (lv === 'd180') query = query.gte('days_left', 0).lte('days_left', 180);
+  else if (lv === 'ok') query = query.gt('days_left', 180);
+  else if (lv === 'low') query = query.eq('is_low_stock', true);
+
+  return query.order('expiry_date', { ascending: true }).order('lot_id', { ascending: true });
+}
+
+/** 条件の要約（デバッグ表示用） */
+export function describeInventoryFilters(f) {
+  const used = Object.entries(f || {}).filter(([, v]) => String(v || '').trim() !== '');
+  return used.length ? used.map(([k, v]) => `${k}=${v}`).join(' / ') : '条件なし（全件）';
+}
+
+/**
+ * 農薬一覧を「取得件数」と「行」の両方付きで返す。
+ * - count: 'exact' でサーバ側の総件数（RLS 適用後）を取得
+ * - 1000 件を超える環境でも欠けないよう range でページング
+ * - 取得エラーは握りつぶさずに throw（0 件と誤表示しない）
+ */
+export async function fetchInventoryDetailed(filters = {}) {
+  const PAGE = 1000;
+  const all = [];
+  let total = null;
+
+  for (let from = 0; ; from += PAGE) {
+    const { data, error, count } = await inventoryQuery(filters).range(from, from + PAGE - 1);
+    if (error) {
+      const err = new Error(toMessage(error));
+      err.code = error.code || '';
+      err.details = error.details || '';
+      err.hint = error.hint || '';
+      throw err;
+    }
+    if (from === 0) total = typeof count === 'number' ? count : null;
+    const rowsPage = data || [];
+    all.push(...rowsPage);
+    if (rowsPage.length < PAGE) break;
+  }
+
+  return { rows: all, total: total === null ? all.length : total };
+}
+
+export async function fetchInventory(filters = {}) {
+  const { rows: list } = await fetchInventoryDetailed(filters);
+  return list;
+}
+
+/**
+ * 一覧に出ない原因を切り分けるための診断。
+ * フィルタなしの総件数と、フィルタありの件数を突き合わせる。
+ */
+export async function diagnoseInventory(filters = {}) {
+  const out = { unfiltered: null, filtered: null, error: null, session: false };
+  try {
+    const { data: sess } = await supabase.auth.getSession();
+    out.session = !!sess?.session;
+    const a = await supabase.from('v_inventory').select('id', { count: 'exact', head: true });
+    if (a.error) throw a.error;
+    out.unfiltered = a.count ?? 0;
+    const b = await inventoryQuery(filters).select('id', { count: 'exact', head: true });
+    if (b.error) throw b.error;
+    out.filtered = b.count ?? 0;
+  } catch (e) {
+    out.error = toMessage(e);
+  }
+  return out;
 }
 
 export async function fetchLot(id) {

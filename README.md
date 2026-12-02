@@ -1,4 +1,4 @@
-# 農薬在庫管理システム v1.2.1
+# 農薬在庫管理システム v1.2.2
 
 農薬の入荷・保管・在庫・使用履歴・防除記録を一元管理する Web アプリケーションです。
 防除用薬剤希釈倍率計算記録書を電子化し、防除記録を保存すると **使用履歴の生成 → 在庫の減算 → 監査ログの記録** まで自動で行います。
@@ -202,7 +202,7 @@ Supabase の **Database → Backups** に日次バックアップが保存され
 ## ファイル構成
 
 ```
-pesticide-stock-manager-v1.2.1/
+pesticide-stock-manager-v1.2.2/
 ├── index.html              画面
 ├── css/app.css             スタイル
 ├── js/env.js               接続情報（同梱・設定済み）
@@ -230,3 +230,9 @@ pesticide-stock-manager-v1.2.1/
 - Excel 取込ロットは `excel_protect_v121` に退避
 - `DROP TABLE` / `TRUNCATE` は行わない（既存データは全件保持）
 - 詳しい手順と差分の根拠：`docs/UPGRADE_v1.2.1.md`
+
+## v1.2.2 について
+
+**DB 更新は不要です。** 画面（`index.html` / `css` / `js`）を差し替えるだけで反映されます。
+農薬一覧の下部に「デバッグ情報」（取得件数・表示件数・応答時間・フィルタ条件）が表示されます。
+不要な場合は `css/app.css` の `.debug-panel` を `display:none` にしてください。

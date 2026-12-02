@@ -810,3 +810,27 @@ table.data tfoot th { border-top: 2px solid var(--line); background: #FBFCFA; fo
 .grid-2 .card table.data td,
 .grid-2 .card table.data th { padding: 7px 10px; font-size: 11.5px; }
 .grid-2 .card table.data td .sub-mono { font-size: 10px; }
+
+/* ===================== v1.2.2 一覧の件数表示・デバッグ ===================== */
+.count-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 2px 0 0; font-size: 12.5px; color: var(--ink-3); }
+.count-line b { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; color: var(--ink-2); }
+.count-line b.is-error { color: var(--red); }
+.is-error { color: var(--red); }
+
+.debug-panel { margin-top: 16px; padding: 12px 14px; border-style: dashed; background: #FBFCFB; }
+.debug-panel .debug-head { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
+.debug-panel .debug-head strong { font-size: 12px; letter-spacing: .04em; }
+.debug-panel .debug-head .spacer { flex: 1; }
+.debug-panel .debug-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.debug-panel .debug-grid > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+.debug-panel .debug-grid span { font-size: 10.5px; letter-spacing: .04em; color: var(--ink-3); }
+.debug-panel .debug-grid b { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; }
+.debug-panel .debug-row { display: flex; gap: 8px; margin-top: 6px; font-size: 11.5px; align-items: baseline; }
+.debug-panel .debug-row > span { flex: 0 0 104px; color: var(--ink-3); }
+.debug-panel .debug-row code { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; word-break: break-all; color: var(--ink-2); }
+
+@media (max-width: 720px) {
+  .debug-panel .debug-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .debug-panel .debug-row { flex-direction: column; gap: 2px; }
+  .debug-panel .debug-row > span { flex: none; }
+}
