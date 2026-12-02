@@ -1,5 +1,5 @@
 /**
- * 農薬在庫管理システム v1.3.2 — 画面ロジック
+ * 農薬在庫管理システム v1.3.3 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, DOSE_FACTOR, WEIGHT_UNIT,
@@ -1042,6 +1042,10 @@ async function viewSprayForm(root, params, id) {
   const stockOfLot = (lotId) => Number(available.find((l) => l.id === lotId)?.current_weight || 0);
   const today = db.todayJst();
   const autoLot = cand.lotFromUrl ? cand.lotFromUrl.id : '';
+  const stockOf = stockOfLot;
+  const dilutionOf = (name) => dilutions.find((d) => d.product_name === name) || null;
+  const curStatus = editing?.record.status || '下書き';
+  const isDone = curStatus === '作業完了';
 
   const detailRows = editing ? editing.details.map((d) => ({
     pesticide_id: d.pesticide_id,
@@ -1193,7 +1197,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.3.2 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.3.3 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -2217,7 +2221,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.3.2" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.3.3" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2401,7 +2405,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.3.2';
+      const version = $('#bkVersion')?.value.trim() || '1.3.3';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();

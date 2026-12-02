@@ -40,7 +40,7 @@
       <h1>防除記録から、<br>在庫と使用履歴がつながる。</h1>
       <p>防除用薬剤希釈倍率計算記録書を電子化し、散布の記録から使用履歴と在庫の減算を行います。農薬取締法に基づく帳簿の考え方に沿って、誰がいつどこで何を使ったかを後から確認できます。</p>
     </div>
-    <p class="auth-meta">v1.3.2 ／ Supabase × PostgreSQL ／ Vercel</p>
+    <p class="auth-meta">v1.3.3 ／ Supabase × PostgreSQL ／ Vercel</p>
   </div>
 
   <div class="auth-main">
@@ -82,7 +82,7 @@
       <span class="auth-mark" aria-hidden="true"></span>
       <div>
         <strong>農薬在庫管理</strong>
-        <span>v1.3.2</span>
+        <span>v1.3.3</span>
       </div>
     </div>
     <nav class="rail-nav" aria-label="メニュー">
@@ -144,6 +144,78 @@
 <!-- 印刷・PDF 出力用（画面には出さない） -->
 <div id="printDoc" class="print-doc" aria-hidden="true"></div>
 
-<script type="module" src="./js/app.js"></script>
+<style>
+  .boot-error { display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .boot-error .boot-card { max-width: 520px; padding: 24px 26px; background: #fff; border: 1px solid #E3BEB6; border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.12); }
+  .boot-error h2 { margin: 0 0 10px; font-size: 17px; color: #C64B1B; letter-spacing: .02em; }
+  .boot-error .boot-msg { margin: 0 0 6px; font-size: 13px; color: #222; word-break: break-word; }
+  .boot-error .boot-detail { margin: 0 0 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #666; word-break: break-all; }
+</style>
+
+<!-- 起動ガード：モジュール読み込み失敗時に「読み込んでいます…」のまま止めない -->
+<script>
+(function () {
+  var shown = false;
+  function startBootWatch() {
+    var boot = document.getElementById('boot');
+    if (!boot) return;
+
+    function fail(msg, detail) {
+      if (shown) return;
+      shown = true;
+      boot.hidden = false;
+      boot.classList.add('boot-error');
+      boot.innerHTML = ''
+        + '<div class="boot-card">'
+        + '<h2>アプリを起動できませんでした</h2>'
+        + '<p class="boot-msg"></p>'
+        + '<p class="boot-detail"></p>'
+        + '<button type="button" class="btn btn-primary" id="bootReload">再読み込み</button>'
+        + '</div>';
+      boot.querySelector('.boot-msg').textContent = msg || 'JavaScript の読み込みに失敗しました。';
+      boot.querySelector('.boot-detail').textContent = detail || '';
+      var btn = document.getElementById('bootReload');
+      if (btn) btn.addEventListener('click', function () { location.reload(); });
+      console.error('[boot] 起動失敗:', msg, detail || '');
+    }
+
+    window.addEventListener('error', function (e) {
+      if (e && e.message && /SyntaxError|already been declared|Failed to (fetch|load)|Importing a module/i.test(e.message)) {
+        fail('JavaScript のエラー: ' + e.message, e.filename ? e.filename + ':' + e.lineno : '');
+      }
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      var r = e && e.reason;
+      var msg = r && (r.message || String(r));
+      if (msg && /import|module|fetch|Failed to load/i.test(msg)) fail('読み込みエラー: ' + msg, '');
+    });
+
+    // 8 秒たっても画面が切り替わらない場合は停止とみなす
+    setTimeout(function () {
+      if (shown) return;
+      var stillBoot = document.getElementById('boot');
+      var appVisible = document.getElementById('app') && !document.getElementById('app').hidden;
+      var authVisible = document.getElementById('auth') && !document.getElementById('auth').hidden;
+      if (stillBoot && !stillBoot.hidden && !appVisible && !authVisible) {
+        fail('起動が完了しませんでした（8秒経過）。', 'ブラウザのコンソール（F12）にエラーが出ていないか確認してください。');
+      }
+    }, 8000);
+
+    window.__bootFail = fail;
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startBootWatch);
+  else startBootWatch();
+})();
+</script>
+<script type="module">
+  // 動的 import にして、構文エラーや読み込み失敗を確実に捕捉する
+  try {
+    await import('./js/app.js');
+  } catch (err) {
+    var msg = err && (err.message || String(err));
+    if (window.__bootFail) window.__bootFail('アプリの読み込みに失敗しました: ' + msg, String(err && err.stack || '').split('\n')[1] || '');
+    else console.error('[boot]', err);
+  }
+</script>
 </body>
 </html>

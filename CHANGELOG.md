@@ -1,5 +1,20 @@
 # 変更履歴
 
+## v1.3.3（2026-12-02）
+
+### 修正（フロントエンドのみ・DB/SQL変更なし）
+- **アプリが起動しない不具合を修正**：`js/db.js` で `SUPABASE_URL` を二重に import していた
+  （v1.3.2 で調査用の `import { SUPABASE_URL } from './env.js';` を追加した際の重複）。
+  ES Modules では同一スコープの重複宣言が `SyntaxError: Identifier 'SUPABASE_URL' has already been declared`
+  となり、**Supabase 接続前にモジュール評価が停止**していた。
+- 重複 import を削除。`SUPABASE_URL` / `SUPABASE_ANON_KEY` は `js/env.js` の1箇所のみで定義。
+- **無限ローディングを廃止**：起動ガードを `index.html` に追加。
+  - モジュールの読み込み・評価の失敗を `try/catch`（動的 import）で捕捉してエラー表示
+  - `window.onerror` / `unhandledrejection` も監視
+  - 8秒たっても画面が切り替わらない場合は「起動が完了しませんでした」と表示
+  - エラーカードに「再読み込み」ボタンと、発生箇所（ファイル:行）を表示
+- ビルド相当の静的チェックを追加：全モジュールの**トップレベル重複宣言 0 / 未解決 import 0**。
+
 ## v1.3.2（2026-12-02）
 
 ### 修正（フロントエンドのみ・DB変更なし）
