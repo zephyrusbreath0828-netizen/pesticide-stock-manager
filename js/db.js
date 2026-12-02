@@ -134,7 +134,7 @@ export async function fetchDashboard() {
  * 農薬一覧の取得条件を組み立てる。
  * 「空文字は条件にしない」ことをここで保証する（初期表示で 0 件になる事故を防ぐ）。
  */
-function inventoryQuery({ product = '', lot = '', location = '', status = '', level = '' } = {}) {
+function inventoryQuery({ product = '', lot = '', location = '', status = '', level = '', chemical = '' } = {}) {
   let query = supabase.from('v_inventory').select('*', { count: 'exact' });
   const p = String(product || '').trim();
   const l = String(lot || '').trim();
@@ -146,6 +146,8 @@ function inventoryQuery({ product = '', lot = '', location = '', status = '', le
   if (l) query = query.ilike('lot_id', `%${l}%`);
   if (loc) query = query.ilike('storage_location', `%${loc}%`);
   if (st) query = query.eq('status', st);
+  const chem = String(chemical || '').trim();
+  if (chem) query = query.eq('chemical_type', chem);
   if (lv === 'expired') query = query.lt('days_left', 0);
   else if (lv === 'd30') query = query.gte('days_left', 0).lte('days_left', 30);
   else if (lv === 'd90') query = query.gte('days_left', 0).lte('days_left', 90);

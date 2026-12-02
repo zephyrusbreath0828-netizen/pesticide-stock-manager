@@ -1,9 +1,11 @@
 /**
- * 農薬在庫管理システム v1.4.0 — 画面ロジック
+ * 農薬在庫管理システム v1.5.0 — 画面ロジック
  */
 import * as db from './db.js';
-import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, DOSE_FACTOR, WEIGHT_UNIT,
-         SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE, LOT_STOCK_UNIT, LOT_FILTER_TEXT } from './config.js';
+import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
+         DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
+         LOT_STOCK_UNIT, LOT_FILTER_TEXT } from './config.js';
+import { normalizeChemicalType } from './excel.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
 
@@ -27,7 +29,7 @@ const TITLES = {
 
 const state = { session: null, route: 'dashboard', params: {}, renderId: 0, cache: {} };
 
-const INV_LABELS = { product: '品名', lot: 'ロットID', location: '保管場所', status: '状態', level: '有効期限' };
+const INV_LABELS = { product: '品名', lot: 'ロットID', chemical: '薬剤種類', location: '保管場所', status: '状態', level: '有効期限' };
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -414,7 +416,7 @@ async function viewDashboard() {
 }
 
 /* ---------------------------------------------------------------- 農薬一覧 */
-const INV_FILTER_KEYS = ['product', 'lot', 'location', 'status', 'level'];
+const INV_FILTER_KEYS = ['product', 'lot', 'chemical', 'location', 'status', 'level'];
 
 /** 初期検索条件は「すべて空」を明示的に作る（画面に残る値を持ち込まない） */
 function readInventoryFilters(params = {}) {
@@ -476,6 +478,12 @@ async function viewInventory(root, params, id) {
     <form class="card filter-bar" id="invFilter">
       <label class="field"><span>品名</span><input name="product" value="${esc(filters.product)}" placeholder="ダコニール"></label>
       <label class="field"><span>ロットID</span><input name="lot" value="${esc(filters.lot)}" placeholder="20261128"></label>
+      <label class="field"><span>薬剤種類</span>
+        <select name="chemical">
+          <option value="">すべて</option>
+          ${CHEMICAL_TYPES_ALL.map((t) => `<option value="${esc(t)}" ${filters.chemical === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+        </select>
+      </label>
       <label class="field"><span>保管場所</span><input name="location" value="${esc(filters.location)}" placeholder="第1倉庫"></label>
       <label class="field"><span>状態</span>
         <select name="status">
@@ -509,12 +517,13 @@ async function viewInventory(root, params, id) {
       : items.length ? `
         <table class="data">
           <thead>
-            <tr><th>品名</th><th>ロットID</th><th>保管場所</th><th>有効期限</th><th class="ta-r">現在在庫量</th><th>状態</th></tr>
+            <tr><th>品名</th><th>薬剤種類</th><th>ロットID</th><th>保管場所</th><th>有効期限</th><th class="ta-r">現在在庫量</th><th>状態</th></tr>
           </thead>
           <tbody>
             ${items.map((row) => `
               <tr class="is-click" data-open-lot="${esc(row.id)}">
                 <td data-label="品名"><strong>${esc(row.product_name)}</strong>${row.is_low_stock ? '<span class="chip" data-flag="low">在庫不足</span>' : ''}<span class="sub-mono">${esc(row.ingredient || '')}</span></td>
+                <td data-label="薬剤種類"><span class="chip" data-flag="low">${esc(row.chemical_type || UNCLASSIFIED)}</span></td>
                 <td data-label="ロットID" class="mono">${esc(row.lot_id)}</td>
                 <td data-label="保管場所">${esc(row.storage_location) || '—'}</td>
                 <td data-label="有効期限" class="mono"><span class="dot" data-level="${row.alert_level}"></span>${dateJP(row.expiry_date)}<span class="sub-mono">${daysCell(row.days_left)}</span></td>
@@ -649,6 +658,13 @@ async function viewRegister(root, params, id) {
           <label class="field span-2"><span>成分／濃度</span>
             <input name="ingredient" maxlength="120" placeholder="例：TPN（ジクロフルアニド）40%">
           </label>
+          <label class="field"><span>薬剤種類<span class="req">必須</span></span>
+            <select name="chemical_type" required>
+              <option value="">— 選択 —</option>
+              ${CHEMICAL_TYPES.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}
+            </select>
+            <span class="help">防除記録・一覧の絞り込みに使います。</span>
+          </label>
           <label class="field"><span>保管場所</span>
             <input name="storage_location" maxlength="80" placeholder="例：第1倉庫 B-2棚">
           </label>
@@ -697,6 +713,7 @@ async function viewRegister(root, params, id) {
     const payload = {
       product_name: form.product_name.value.trim(),
       ingredient: form.ingredient.value.trim(),
+      chemical_type: form.chemical_type.value,
       storage_location: form.storage_location.value.trim(),
       container_type: form.container_type.value.trim(),
       arrival_date: form.arrival_date.value,
@@ -706,6 +723,8 @@ async function viewRegister(root, params, id) {
     };
 
     if (!payload.product_name) { errEl.textContent = '品名を入力してください。'; errEl.hidden = false; return; }
+    if (!payload.chemical_type) { errEl.textContent = '薬剤種類を選択してください。'; errEl.hidden = false; return; }
+    payload.chemical_type = normalizeChemicalType(payload.chemical_type);
     if (!payload.arrival_date || !payload.expiry_date) { errEl.textContent = '入荷年月日と有効期限を入力してください。'; errEl.hidden = false; return; }
     if (payload.expiry_date < payload.arrival_date) { errEl.textContent = '有効期限は入荷年月日以降にしてください。'; errEl.hidden = false; return; }
     if (!(payload.initial_weight > 0)) { errEl.textContent = '入荷重量は0より大きい値を入力してください。'; errEl.hidden = false; return; }
@@ -721,6 +740,7 @@ async function viewRegister(root, params, id) {
       form.reset();
       form.arrival_date.value = todayISO();
       form.arrival_seq.value = '自動採番';
+      form.chemical_type.value = '';
       form.product_name.focus();
     } catch (err) {
       errEl.textContent = err.message;
@@ -1039,7 +1059,12 @@ async function viewSprayForm(root, params, id) {
   const today = db.todayJst();
   const autoLot = cand.lotFromUrl ? cand.lotFromUrl.id : '';
   const dilutionOf = (name) => dilutions.find((d) => d.product_name === name) || null;
-  const typeOfLot = (lot) => dilutionOf(lot.product_name)?.chemical_type || '';
+  // 薬剤種類は pesticide_master.chemical_type（v1.5.0）を優先。旧データは希釈表で補完
+  const typeOfLot = (lot) => lot.chemical_type
+    || dilutionOf(lot.product_name)?.chemical_type
+    || UNCLASSIFIED;
+  const typeOptions = Array.from(new Set(lots.map(typeOfLot).filter(Boolean))).sort();
+  const typeList = typeOptions.length ? typeOptions : CHEMICAL_TYPES_ALL;
   const stdOfLot = (lot) => dilutionOf(lot.product_name)?.standard_dilution_min || '';
   const curStatus = editing?.record.status || '下書き';
   const isDone = curStatus === '作業完了';
@@ -1075,7 +1100,7 @@ async function viewSprayForm(root, params, id) {
       <td>
         <select class="drug-type" name="type_${index + 1}">
           <option value="">すべて</option>
-          ${CHEMICAL_TYPES.map((t) => `<option value="${esc(t)}" ${type === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+          ${typeList.map((t) => `<option value="${esc(t)}" ${type === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
         </select>
       </td>
       <td>
@@ -1090,6 +1115,7 @@ async function viewSprayForm(root, params, id) {
             >${esc(l.product_name)}（${esc(l.lot_id)}）</option>`;
           }).join('')}
         </select>
+        <span class="cand-note" data-cand></span>
       </td>
       <td class="mono readonly-cell" data-lot-no>${esc(lot ? lot.lot_id : '—')}</td>
       <td class="num readonly-cell" data-stock>
@@ -1178,7 +1204,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.4.0 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.5.0 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -1190,6 +1216,9 @@ async function viewSprayForm(root, params, id) {
         </div>
         <div class="debug-row"><span>候補取得SQL</span><code>${esc(cand.query.replace(/\n/g, ' ⏎ '))}</code></div>
         <div class="debug-row"><span>フィルタ条件</span><code>${(cand.filters || []).map((f) => esc(f)).join(' かつ ')}</code></div>
+        <div class="debug-row"><span>取得候補件数</span><code id="dbgCand">0 件</code></div>
+        <div class="debug-row"><span>フィルタ後件数</span><code id="dbgFiltered">0 件</code></div>
+        <div class="debug-row"><span>選択薬剤数</span><code id="dbgSelected">0 件</code></div>
         <div class="debug-row"><span>lot パラメータ</span><code>${esc(cand.lotParam || '(なし)')}</code></div>
         <div class="debug-row"><span>状態の内訳</span><code>${esc(JSON.stringify(cand.byStatus || {}))}</code></div>
         <div class="debug-row"><span>今日（JST）</span><code>${esc(today)}</code></div>
@@ -1230,6 +1259,15 @@ async function viewSprayForm(root, params, id) {
       >${esc(l.product_name)}（${esc(l.lot_id)}）</option>`).join('');
     sel.value = list.some((l) => l.id === keep) ? keep : '';
     syncRow(tr);
+
+    const note = tr.querySelector('[data-cand]');
+    if (note) {
+      note.textContent = `候補件数：${list.length}件`;
+      note.classList.toggle('is-error', list.length === 0);
+      note.title = list.length
+        ? ''
+        : `条件：薬剤種類=${type || 'すべて'} ／ status in ('未使用','使用中') かつ 在庫あり`;
+    }
   };
 
   /** 投入薬量の計算・残量判定・ボタンの可否 */
@@ -1293,6 +1331,18 @@ async function viewSprayForm(root, params, id) {
       submitBtn.disabled = blocked;
       submitBtn.title = blocked ? '残量不足の薬剤があるため保存はできません' : '';
     }
+    const selectedRows = rows().filter((tr) => tr.querySelector('.drug-select').value);
+    const filteredCount = rows().reduce((n, tr) => {
+      const t = tr.querySelector('.drug-type').value;
+      return n + lots.filter((l) => !t || typeOfLot(l) === t).length;
+    }, 0);
+    const dc = $('#dbgCand', root);
+    if (dc) dc.textContent = `${lots.length} 件`;
+    const df = $('#dbgFiltered', root);
+    if (df) df.textContent = `${filteredCount} 件`;
+    const ds = $('#dbgSelected', root);
+    if (ds) ds.textContent = `${selectedRows.length} 件`;
+
     const gate = $('#gateNote', root);
     if (gate) {
       gate.textContent = blocked
@@ -2287,7 +2337,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.4.0" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.5.0" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2471,7 +2521,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.4.0';
+      const version = $('#bkVersion')?.value.trim() || '1.5.0';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();

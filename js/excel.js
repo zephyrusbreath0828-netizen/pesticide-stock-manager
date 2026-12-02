@@ -35,6 +35,7 @@ export function loadXlsx() {
 export const FIELDS = [
   { key: 'product_name',   label: '農薬名',     aliases: ['農薬名', '品名', '商品名', '製品名'], required: true },
   { key: 'ingredient',     label: '有効成分',   aliases: ['有効成分', '成分', '有効成分名'] },
+  { key: 'chemical_type',  label: '薬剤種類',   aliases: ['薬剤種類', '農薬種類', '種類', '分類', '剤型分類'] },
   { key: 'loc1',           label: '所在①',      aliases: ['所在1', '所在'] },
   { key: 'loc2',           label: '所在②',      aliases: ['所在2'] },
   { key: 'loc3',           label: '所在③',      aliases: ['所在3'] },
@@ -46,6 +47,28 @@ export const FIELDS = [
 ];
 
 export const LABELS = Object.fromEntries(FIELDS.map((f) => [f.key, f.label]));
+
+/* ------------------------------------------------------------------ 薬剤種類 */
+/** 選択値に無い表記ゆれを吸収する。空欄・不明は「未分類」（取込エラーにしない） */
+export const CHEMICAL_TYPE_VALUES = ['殺虫剤', '殺菌剤', '殺ダニ剤', '除草剤', '展着剤',
+  '植物成長調整剤', '混用資材', 'その他', '未分類'];
+
+export function normalizeChemicalType(value) {
+  const t = norm(value);
+  if (!t) return '未分類';
+  if (CHEMICAL_TYPE_VALUES.includes(t)) return t;
+  if (/殺虫殺菌|殺菌殺虫/.test(t)) return '殺虫剤';
+  if (/殺ダニ|ダニ/.test(t)) return '殺ダニ剤';
+  if (/殺虫/.test(t)) return '殺虫剤';
+  if (/殺菌|抗菌|ボルドー/.test(t)) return '殺菌剤';
+  if (/除草/.test(t)) return '除草剤';
+  if (/展着|展延|浸透/.test(t)) return '展着剤';
+  if (/成長調整|植物ホルモン|調整剤/.test(t)) return '植物成長調整剤';
+  if (/混用|資材/.test(t)) return '混用資材';
+  if (/その他|他/.test(t)) return 'その他';
+  return '未分類';
+}
+
 
 /* ------------------------------------------------------------------ 正規化 */
 export function norm(value) {
@@ -219,6 +242,7 @@ export function parseSheet(XLSX, workbook) {
       data: {
         product_name: productName,
         ingredient: text('ingredient'),
+        chemical_type: normalizeChemicalType(text('chemical_type')),
         storage_location: location,
         container_type: text('container_type'),
         arrival_date: arrival || '',
@@ -262,6 +286,7 @@ export function toPayload(records) {
     status: r.status,
     product_name: r.data.product_name,
     ingredient: r.data.ingredient,
+    chemical_type: r.data.chemical_type || '未分類',
     storage_location: r.data.storage_location,
     container_type: r.data.container_type,
     arrival_date: r.data.arrival_date,
@@ -273,24 +298,24 @@ export function toPayload(records) {
 
 /* ------------------------------------------------------------------ テンプレート */
 export function buildTemplate(XLSX) {
-  const header = ['農薬名', '有効成分', '所在①', '所在②', '所在③', '単位', '購入年月日', '有効期限', '購入時重量', '棚卸時重量'];
+  const header = ['農薬名', '有効成分', '薬剤種類', '所在①', '所在②', '所在③', '単位', '購入年月日', '有効期限', '購入時重量', '棚卸時重量'];
   const ws = XLSX.utils.aoa_to_sheet([
     ['農薬リスト'],
     ['農薬在庫管理システム｜一括取込テンプレート（v1.1.1）'],
     ['4行目は見出しです。5行目以降にデータを入力してください。日付は 2026/4/1 の形式、重量は拠点で統一した単位（kg または L）で入力します。'],
     header,
   ]);
-  ws['!cols'] = [{ wch: 22 }, { wch: 26 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 12 }];
+  ws['!cols'] = [{ wch: 22 }, { wch: 26 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 12 }];
   ws['!merges'] = [
-    { s: { r: 0, c: 0 }, e: { r: 0, c: 9 } },
-    { s: { r: 1, c: 0 }, e: { r: 1, c: 9 } },
-    { s: { r: 2, c: 0 }, e: { r: 2, c: 9 } },
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 10 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 10 } },
+    { s: { r: 2, c: 0 }, e: { r: 2, c: 10 } },
   ];
 
   const example = XLSX.utils.aoa_to_sheet([
     header,
-    ['ダコニール1000', 'TPN 40%', '第1倉庫', 'B-2棚', '', '1L ポリ容器', '2026/4/1', '2028/3/31', 1, 0.8],
-    ['スミチオン乳剤', 'MEP 50%', '第2倉庫', '冷暗所', '棚上', '500ml 瓶', '2026/5/10', '2027/5/9', 0.5, 0],
+    ['ダコニール1000', 'TPN 40%', '殺菌剤', '第1倉庫', 'B-2棚', '', '1L ポリ容器', '2026/4/1', '2028/3/31', 1, 0.8],
+    ['スミチオン乳剤', 'MEP 50%', '殺虫剤', '第2倉庫', '冷暗所', '棚上', '500ml 瓶', '2026/5/10', '2027/5/9', 0.5, 0],
   ]);
   example['!cols'] = ws['!cols'];
 

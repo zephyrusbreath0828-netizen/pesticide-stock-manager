@@ -1008,3 +1008,7 @@ body.is-locked { overflow: hidden; }
 .stock-warning p { margin: 0; font-size: 11.5px; }
 #gateNote.is-error { color: var(--red); font-weight: 600; }
 .btn[disabled] { opacity: .45; cursor: not-allowed; }
+
+/* ===================== v1.5.0 薬剤種類 ===================== */
+.cand-note { display: block; margin-top: 3px; font-size: 10.5px; color: var(--ink-3); }
+.cand-note.is-error { color: var(--red); font-weight: 600; }

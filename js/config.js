@@ -3,7 +3,7 @@
  */
 
 /** アプリのバージョン（画面表示用） */
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.5.0';
 
 /** 在庫不足と判定する割合（初期重量に対する現在重量）。DB 側の 0.2 と揃える。 */
 export const LOW_STOCK_RATIO = 0.2;
@@ -21,7 +21,13 @@ export const DOSE_FACTOR = 1000;
 export const MAX_SPRAY_ITEMS = 3;
 
 /** 薬剤種類の選択肢 */
-export const CHEMICAL_TYPES = ['殺虫剤', '殺菌剤', '殺ダニ剤', '殺虫殺菌剤', '除草剤', 'その他'];
+export const CHEMICAL_TYPES = ['殺虫剤', '殺菌剤', '殺ダニ剤', '除草剤', '展着剤',
+                               '植物成長調整剤', '混用資材', 'その他'];
+
+/** 既存データ互換の「未分類」を含む一覧（一覧の絞り込み・表示用） */
+export const CHEMICAL_TYPES_ALL = [...CHEMICAL_TYPES, '未分類'];
+
+export const UNCLASSIFIED = '未分類';
 
 /* ---------------- 防除記録の状態（v1.3.0） ---------------- */
 export const SPRAY_STATUSES = ['下書き', '承認待ち', '承認済', '作業完了'];
