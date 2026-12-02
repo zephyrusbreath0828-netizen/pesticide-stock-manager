@@ -498,7 +498,7 @@ export async function createPesticidesBulk(list) {
 }
 
 
-/* ------------------------------------------ v1.5.2 薬剤種類の一括更新 */
+/* ------------------------------------------ v1.5.3 薬剤種類の一括更新 */
 /** 取込前バックアップを作成し、snap_id を返す（sql/chemical_type_import_v1.5.1.sql） */
 export async function backupBeforeTypeImport() {
   const { data, error } = await supabase.rpc('backup_before_type_import');

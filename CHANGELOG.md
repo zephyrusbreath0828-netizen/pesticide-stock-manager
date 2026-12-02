@@ -1,14 +1,14 @@
-## v1.5.2（2026-12-02）— フロントエンドのみ修正
+## v1.5.3（2026-12-02）— フロントエンドのみ修正
 
 - 「種類を更新」画面を開くと `ReferenceError: parseTypeFile is not defined` になる不具合を修正。
   原因は `js/app.js` の import 漏れ（`excel.js` から `parseTypeFile` を読み込んでいなかった）。
 - `import { normalizeChemicalType, parseTypeFile } from './excel.js'` に修正。
 - プレビューに **種類更新予定／変更なし／新規登録予定／未一致** の件数を追加表示。
-- データベース・SQL は変更なし（DB スキーマも SQL ファイルも v1.5.2 のまま）。
+- データベース・SQL は変更なし（DB スキーマも SQL ファイルも v1.5.3 のまま）。
 
 # 変更履歴
 
-## v1.5.2（2026-12-02）
+## v1.5.3（2026-12-02）
 
 - Excel の **「薬剤種類」列** を `chemical_type` として一括反映する取込を追加（農薬一覧 →「種類を更新」）。
 - 「所在②」は従来通り保管場所として扱い（新規登録時のみ `storage_location` に保存）、種類としては読みません。

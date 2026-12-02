@@ -1,5 +1,5 @@
 /**
- * 農薬在庫管理システム v1.5.2 — 画面ロジック
+ * 農薬在庫管理システム v1.5.3 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
@@ -1206,7 +1206,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.5.2 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.5.3 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -2339,7 +2339,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.5.2" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.5.3" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2523,7 +2523,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.5.2';
+      const version = $('#bkVersion')?.value.trim() || '1.5.3';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -2737,7 +2737,7 @@ boot();
 
 
 /* ==================================================================
- * v1.5.2 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.5.3 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
@@ -2798,13 +2798,13 @@ function renderTypeImportPick(message = '') {
   const body = typeImpBody();
   if (!body) return;
   body.innerHTML = `
-    <p class="typeimp-lead">Excel の <b>「薬剤種類」列</b> を <b>chemical_type</b> として取り込みます。</p>
+    <p class="typeimp-lead">Excel の <b>「所在②」列（B列）</b> を <b>chemical_type</b> として取り込みます。</p>
     <ul class="typeimp-rules">
       <li>更新するのは <b>薬剤種類だけ</b>です（現在残量・状態・使用履歴・防除記録・在庫履歴は変更しません）。</li>
       <li>照合キー：① <b>ロットID</b> → ② <b>品名＋ロットID</b></li>
       <li>一致すれば上書き更新、一致しなければ新規登録（必須項目が揃っている行のみ）。</li>
-      <li>「薬剤種類」が空欄の行は <b>未分類</b> で保存します。</li>
-      <li>「所在②」は従来通り <b>保管場所</b>として扱い、種類としては読みません。</li>
+      <li>「所在②」が空欄の行は <b>未分類</b> で保存します。</li>
+      <li>取込時に <b>取得した列一覧</b>を画面とコンソールに表示します。</li>
       <li>実行の直前に <b>バックアップ</b>を自動作成します（全行を退避）。</li>
     </ul>
     ${message ? `<p class="form-error">${esc(message)}</p>` : ''}
@@ -2822,7 +2822,7 @@ async function handleTypeImportFile(file) {
   body.innerHTML = '<div class="empty">シートを読み込んでいます…</div>';
   try {
     const parsed = await parseTypeFile(file);
-    if (!parsed.totalRows) throw new Error('「薬剤種類」列にデータがありません。シートと列を確認してください。');
+    if (!parsed.totalRows) throw new Error('「所在②」列にデータがありません。シートと列を確認してください。');
     TYPEIMP.parsed = parsed;
     await renderTypeImportPreview();
   } catch (err) {
@@ -2833,10 +2833,13 @@ async function handleTypeImportFile(file) {
 function matchTypeRows(records, lots) {
   const byLot = new Map();
   const byNameLot = new Map();
+  const byName = new Map();
   for (const l of lots) {
     const key = typeKey(l.lot_id);
     byLot.set(key, l);
     byNameLot.set(`${typeKey(l.product_name)}|${key}`, l);
+    const nk = typeKey(l.product_name);
+    byName.set(nk, byName.has(nk) ? null : l); // 同名が複数あれば null（一意のみ照合）
   }
   const matched = [];
   const unmatched = [];
@@ -2850,6 +2853,10 @@ function matchTypeRows(records, lots) {
       row = byNameLot.get(`${typeKey(r.product_name)}|${key}`) || null;
       how = 'product_name+lot_id';
     }
+    if (!row && !key) {
+      const uniq = byName.get(typeKey(r.product_name));
+      if (uniq) { row = uniq; how = 'product_name'; }
+    }
     if (row) matched.push({ row, next: r.chemical_type, current: row.chemical_type, how, source: r });
     else unmatched.push({ ...r, insertable: !!typeInsertPayload(r) });
   }
@@ -2858,7 +2865,8 @@ function matchTypeRows(records, lots) {
     unmatched,
     counts,
     lotHits: matched.filter((x) => x.how === 'lot_id').length,
-    nameLotHits: matched.filter((x) => x.how !== 'lot_id').length,
+    nameLotHits: matched.filter((x) => x.how === 'product_name+lot_id').length,
+    nameHits: matched.filter((x) => x.how === 'product_name').length,
   };
 }
 
@@ -2904,6 +2912,11 @@ async function renderTypeImportPreview() {
   const willChange = m.matched.filter((x) => typeKey(x.next) !== typeKey(x.current)).length;
   const willStay = m.matched.length - willChange;
 
+  console.log('[typeImport] 取得した列一覧', parsed.columns.map((c) => `${c.letter}:${c.header || '(見出しなし)'} 例=${c.sample}`).join(' | '));
+  console.table(parsed.columns.map((c) => ({ 列: c.letter, 見出し: c.header, 例: c.sample })));
+  console.log('[typeImport] 取込列', parsed.typeLabel, '/ 見出し行', parsed.headerRow, '/ 読込行', parsed.totalRows,
+    '/ 種類更新予定', willChange, '/ 未一致', m.unmatched.length);
+
   body.innerHTML = `
     <div class="typeimp-sum">
       <div><span>ファイル</span><strong>${esc(parsed.fileName || '')}</strong></div>
@@ -2911,6 +2924,7 @@ async function renderTypeImportPreview() {
       <div><span>読込行</span><strong>${parsed.totalRows}<em>行</em></strong></div>
       <div><span>ロットID一致</span><strong>${m.lotHits}<em>件</em></strong></div>
       <div><span>品名＋ロット一致</span><strong>${m.nameLotHits}<em>件</em></strong></div>
+      <div><span>品名一致（一意）</span><strong>${m.nameHits}<em>件</em></strong></div>
       <div class="is-lead"><span>種類更新予定</span><strong class="is-ok">${willChange}<em>件</em></strong></div>
       <div><span>変更なし</span><strong>${willStay}<em>件</em></strong></div>
       <div><span>未一致</span><strong class="${m.unmatched.length ? 'is-error' : ''}">${m.unmatched.length}<em>件</em></strong></div>
@@ -2921,6 +2935,22 @@ async function renderTypeImportPreview() {
       取込値の内訳：${values.map(([v, n]) => `<b>${esc(v)}</b> ${n}件`).join(' ／ ') || '—'}<br>
       新規登録予定：<b>${create}</b>件（未一致のうち必須項目が揃う行のみ）
     </p>
+    <div class="typeimp-cols">
+      <p class="typeimp-cols-h">取得した列一覧（${parsed.columns.length}列）</p>
+      <div class="typeimp-cols-scroll">
+        <table class="data">
+          <thead><tr><th>列</th><th>見出し</th><th>先頭データの例</th><th>用途</th></tr></thead>
+          <tbody>${parsed.columns.map((c) => {
+            const used = [];
+            if (c.index === parsed.typeCol) used.push('<b>種類</b>');
+            if (c.index === parsed.lotCol) used.push('ロットID');
+            if (c.index === parsed.nameCol) used.push('品名');
+            return `<tr><td class="mono">${c.letter}</td><td>${esc(c.header) || '<span class="muted">（空）</span>'}</td>
+              <td>${esc(c.sample)}</td><td>${used.join(' / ') || ''}</td></tr>`;
+          }).join('')}</tbody>
+        </table>
+      </div>
+    </div>
     <p class="form-error" id="typeImpErr" hidden></p>
     <div class="typeimp-actions">
       <button class="btn btn-primary" type="button" id="typeImpRun">バックアップして実行する</button>

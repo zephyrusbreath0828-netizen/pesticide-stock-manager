@@ -327,10 +327,11 @@ export function buildTemplate(XLSX) {
 
 
 /* ==================================================================
- * v1.5.2 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
+ * v1.5.3 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
  * ================================================================== */
-const TYPE_HEADERS = ['薬剤種類', '農薬種類', '種類', '分類', '剤型分類'];
-const STORAGE_HEADERS = ['所在②', '所在2', '所在（2）', '所在(2)', '所在Ⅱ'];
+// v1.5.3: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
+const TYPE_HEADERS = ['所在②', '所在2', '所在（2）', '所在(2)', '所在Ⅱ', '所在B'];
+const STORAGE_HEADERS = [];
 const LOT_HEADERS = ['ロットID', 'ロット', 'ロット番号', 'LOTID', 'LOT'];
 const NAME_HEADERS = ['農薬名', '品名', '商品名', '製品名'];
 const OPTIONAL_TYPE_FIELDS = [
@@ -346,7 +347,7 @@ const OPTIONAL_TYPE_FIELDS = [
 ];
 
 /**
- * 「薬剤種類」の値を chemical_type に変換する。
+ * 「所在②」の値を chemical_type に変換する。
  * ・空欄 → 未分類
  * ・8分類／表記ゆれ → 正規の種類名
  * ・判別できない値（「第1倉庫」など）→ そのまま保存（切り詰め40文字）
@@ -375,8 +376,8 @@ function colLetter(index) {
 }
 
 /**
- * 1〜12行目から「薬剤種類」の見出しを探して列番号を返す。
- * 見つからなければ null（B列へのフォールバックはしない：B列は保管場所「所在②」）。
+ * 1〜12行目から「所在②」の見出しを探して列番号を返す。
+ * 見つからなければ B列（index 1）を種類列として使う（この Excel では 所在②＝B列）。
  */
 function detectTypeHeader(matrix) {
   const limit = Math.min(12, matrix.length);
@@ -388,7 +389,7 @@ function detectTypeHeader(matrix) {
       }
     }
   }
-  return null;
+  return { headerRow: -1, col: 1, label: 'B列（「所在②」見出しなし）', fallback: true };
 }
 
 function findCol(matrix, headers, maxRow = 12) {
@@ -423,9 +424,6 @@ export function parseTypeSheet(XLSX, workbook) {
   });
 
   const type = detectTypeHeader(matrix);
-  if (!type) {
-    throw new Error('「薬剤種類」列が見つかりません。Excel に「薬剤種類」の見出しを入れてください（所在②は保管場所として扱います）。');
-  }
   const lotCol = findCol(matrix, LOT_HEADERS);
   const nameCol = findCol(matrix, NAME_HEADERS);
   const extras = {};
@@ -433,9 +431,29 @@ export function parseTypeSheet(XLSX, workbook) {
     const hit = findCol(matrix, f.headers);
     if (hit) extras[f.key] = hit.col;
   }
-  const headerRow = type.headerRow;
-  const start = headerRow + 1;
+  const headerRow = type.headerRow >= 0
+    ? type.headerRow
+    : (lotCol ? lotCol.row : (nameCol ? nameCol.row : -1));
+  let start = headerRow + 1;
   const pick = (row, col) => (col === undefined || col === null ? null : row[col]);
+
+  // 取得した列一覧（見出し行の全セル＋先頭データ行のサンプル）
+  const headerCells = headerRow >= 0 ? (matrix[headerRow] || []) : [];
+  const sampleRow = (() => {
+    for (let i = start; i < matrix.length; i += 1) {
+      const row = matrix[i] || [];
+      if (row.some((v) => v !== null && v !== undefined && String(v).trim() !== '')) return row;
+    }
+    return [];
+  })();
+  const columns = headerCells
+    .map((h, i) => ({
+      letter: colLetter(i),
+      index: i,
+      header: h === null || h === undefined ? '' : String(h).trim(),
+      sample: sampleRow[i] === null || sampleRow[i] === undefined ? '' : String(sampleRow[i]).trim(),
+    }))
+    .filter((c) => c.header || c.sample);
 
   const records = [];
   for (let i = start; i < matrix.length; i += 1) {
@@ -445,6 +463,9 @@ export function parseTypeSheet(XLSX, workbook) {
     const rawType = pick(row, type.col);
     const blank = [lot, name, rawType].every((v) => v === null || v === undefined || String(v).trim() === '');
     if (blank) continue;
+    if (TYPE_HEADERS.some((h) => norm(rawType) === norm(h))) continue;
+    if (LOT_HEADERS.some((h) => norm(rawType) === norm(h))) continue;
+    if (['ロットID', '農薬名', '品名', '薬剤種類'].some((h) => norm(lot) === norm(h) || norm(name) === norm(h))) continue;
 
     records.push({
       rowNo: i + 1,
@@ -468,10 +489,12 @@ export function parseTypeSheet(XLSX, workbook) {
     sheetName,
     headerRow: headerRow + 1,
     typeLabel: type.label,
-    storageLabel: (() => {
-      const hit = findCol(matrix, STORAGE_HEADERS);
-      return hit ? `${colLetter(hit.col)}列（所在②）` : '';
-    })(),
+    typeCol: type.col,
+    lotCol: lotCol ? lotCol.col : -1,
+    nameCol: nameCol ? nameCol.col : -1,
+    typeFallback: !!type.fallback,
+    columns,
+    storageLabel: '',
     hasLotColumn: !!lotCol,
     hasNameColumn: !!nameCol,
     records,

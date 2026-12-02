@@ -1052,3 +1052,16 @@ body.is-locked { overflow: hidden; }
 .typeimp-sum .is-lead span { color: var(--signal, #C64B1B); font-weight: 700; }
 .typeimp-sum .is-ok { color: var(--pine, #14413A); }
 .typeimp-sum .is-ok em { color: inherit; }
+
+.typeimp-cols { margin: 10px 0 12px; border: 1px solid var(--line,#dde3e0); border-radius: 10px; background: #fff; }
+.typeimp-cols-h { margin: 0; padding: 8px 10px; font-size: 12px; font-weight: 700; color: var(--pine,#14413A);
+  background: #f4f7f5; border-bottom: 1px solid var(--line,#dde3e0); border-radius: 10px 10px 0 0; }
+.typeimp-cols-scroll { max-height: 190px; overflow: auto; }
+.typeimp-cols-scroll table { font-size: 12px; }
+.typeimp-ok { margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; font-size: 12.5px;
+  background: rgba(20,65,58,.08); color: var(--pine,#14413A); font-weight: 700; }
+.typeimp-fail { margin: 0 0 10px; padding: 12px; border-radius: 10px; font-size: 12.5px;
+  background: #fdf0ec; border: 1px solid #e8b7a7; color: #8a2d10; }
+.typeimp-fail strong { display: block; margin-bottom: 6px; font-size: 13.5px; }
+.typeimp-fail p { margin: 0 0 6px; }
+.typeimp-fail ul { margin: 0; padding-left: 18px; }
