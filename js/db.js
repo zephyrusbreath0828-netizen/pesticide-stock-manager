@@ -516,7 +516,7 @@ export async function createPesticidesBulk(list) {
 }
 
 
-/* ------------------------------------------ v1.5.5 v_inventory 診断 */
+/* ------------------------------------------ v1.6.0 v_inventory 診断 */
 /**
  * 農薬一覧ビューに chemical_type があるかを確認する（読み取りのみ）。
  * 無い場合は SQL（sql/v_inventory_v1.5.4.sql）の実行が必要。
@@ -533,7 +533,7 @@ export async function probeInventoryView() {
   };
 }
 
-/* ------------------------------------------ v1.5.5 DBオブジェクト診断 */
+/* ------------------------------------------ v1.6.0 DBオブジェクト診断 */
 /** 薬剤種類更新機能が実際に使う DB オブジェクト（これ以外は使いません）。 */
 export const TYPE_IMPORT_OBJECTS = [
   { kind: 'table', name: 'pesticide_master', note: 'SELECT(id,lot_id,product_name,chemical_type) / UPDATE(chemical_type)' },
@@ -629,7 +629,7 @@ export async function diagnoseDb(scope = 'all') {
   return { items, lines, ng, unknown, ok: ng.length === 0 };
 }
 
-/* ------------------------------------------ v1.5.5 薬剤種類の一括更新 */
+/* ------------------------------------------ v1.6.0 薬剤種類の一括更新 */
 /**
  * 薬剤種類更新の前提を「読み取りのみ」で点検する。
  * 判定に使うのは chemical_type 列の有無だけ。バージョンは参考表示。
@@ -749,6 +749,45 @@ export async function fetchUnclassified() {
     .limit(2000);
   if (error) throw new Error(toMessage(error));
   return data || [];
+}
+
+/* ------------------------------------------ v1.6.0 薬剤種類管理 */
+/** 品名 → 薬剤種類 の対応表（自動補完用。未分類は含めない）。 */
+export async function fetchProductTypeMap() {
+  const { data, error } = await supabase.from('pesticide_master')
+    .select('product_name, chemical_type')
+    .not('chemical_type', 'is', null)
+    .neq('chemical_type', '未分類')
+    .limit(5000);
+  if (error) throw new Error(toMessage(error));
+  const map = new Map();
+  for (const r of data || []) {
+    const k = String(r.product_name || '').trim();
+    if (k && !map.has(k)) map.set(k, r.chemical_type);
+  }
+  return map;
+}
+
+/**
+ * 複数行の chemical_type をまとめて更新する（更新するのは chemical_type のみ）。
+ * pairs = [{ id, chemical_type }]。onProgress(done, total) で進捗を返す。
+ */
+export async function updateChemicalTypesBulk(pairs, onProgress) {
+  const CHUNK = 10;
+  const done = [];
+  const failed = [];
+  for (let i = 0; i < pairs.length; i += CHUNK) {
+    const chunk = pairs.slice(i, i + CHUNK);
+    const results = await Promise.all(chunk.map(async (p) => {
+      const { error } = await supabase.from('pesticide_master')
+        .update({ chemical_type: p.chemical_type })
+        .eq('id', p.id);
+      return error ? { ...p, error: toMessage(error) } : { ...p, ok: true };
+    }));
+    for (const r of results) (r.ok ? done : failed).push(r);
+    if (onProgress) onProgress(Math.min(i + CHUNK, pairs.length), pairs.length);
+  }
+  return { done, failed };
 }
 
 /** 取込後の分布表示用：全件の chemical_type を集計する（group by chemical_type 相当）。 */

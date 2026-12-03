@@ -1093,3 +1093,9 @@ body.is-locked { overflow: hidden; }
 
 .typeimp-unmatched { margin: 10px 0; border: 1px solid var(--line,#dde3e0); border-radius: 10px; background: #fff; }
 .typeimp-unmatched .typeimp-cols-h { border-radius: 10px 10px 0 0; }
+
+.chem-table td { vertical-align: middle; }
+.chem-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; }
+.chem-none { color: #8a2d10; font-weight: 700; }
+.chem-chip { background: rgba(20,65,58,.10); color: var(--pine,#14413A); }
+.chem-select { min-width: 150px; padding: 6px 8px; border: 1px solid var(--line,#dde3e0); border-radius: 8px; background: #fff; font-size: 13px; }

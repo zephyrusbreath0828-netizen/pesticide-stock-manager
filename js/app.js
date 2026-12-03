@@ -1,10 +1,10 @@
 /**
- * 農薬在庫管理システム v1.5.5 — 画面ロジック
+ * 農薬在庫管理システム v1.6.0 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
-         LOT_STOCK_UNIT, LOT_FILTER_TEXT } from './config.js';
+         LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY } from './config.js';
 import { normalizeChemicalType, parseTypeFile, nameKey, lotKey, similarity } from './excel.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
@@ -237,6 +237,7 @@ const ROUTES = {
   usage: (root, params, id) => viewUsage(root, params, id),
   'usage-new': (root, params, id) => viewUsageNew(root, params, id),
   ledger: (root, params, id) => viewLedger(root, params, id),
+  chemical: (root, params, id) => viewChemicalTypes(root, params, id),
   export: (root, params, id) => viewExport(root, params, id),
   admin: (root, params, id) => viewAdmin(root, params, id),
 };
@@ -1208,7 +1209,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.5.5 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.6.0 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -1921,6 +1922,7 @@ async function viewLedger(root, params, id) {
 const COLUMNS = {
   master: [
     { label: '品名', value: 'product_name' },
+    { label: '薬剤種類', value: 'chemical_type' },
     { label: 'ロットID', value: 'lot_id' },
     { label: '成分／濃度', value: 'ingredient' },
     { label: '保管場所', value: 'storage_location' },
@@ -1979,6 +1981,182 @@ async function collectFor(kind, filters) {
   if (kind === 'usage') return db.fetchUsage(filters);
   if (kind === 'spray') return db.fetchSprayRecords(filters);
   return db.fetchLedger(filters);
+}
+
+
+
+/* ================================================================
+ * v1.6.0 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
+ * ================================================================ */
+let PRODUCT_TYPE_MAP = null;
+let AUTO_TIMER = null;
+
+async function productTypeMap() {
+  if (PRODUCT_TYPE_MAP) return PRODUCT_TYPE_MAP;
+  try {
+    PRODUCT_TYPE_MAP = await db.fetchProductTypeMap();
+  } catch (err) {
+    console.warn('[autofill] 品名→種類の取得に失敗', err.message);
+    PRODUCT_TYPE_MAP = new Map();
+  }
+  console.log('[autofill] 品名→種類', PRODUCT_TYPE_MAP.size, '件');
+  return PRODUCT_TYPE_MAP;
+}
+
+async function autofillChemicalType(nameInput) {
+  const form = nameInput.form;
+  if (!form) return;
+  const sel = form.querySelector('select[name="chemical_type"]');
+  if (!sel) return;
+  const name = String(nameInput.value || '').trim();
+  if (!name) return;
+  if (sel.value && sel.dataset.autofill !== '1') return;  // 手動選択は尊重
+  const map = await productTypeMap();
+  const hit = map.get(name)
+    || [...map.entries()].find(([k]) => nameKey(k) === nameKey(name))?.[1];
+  if (hit && CHEMICAL_TYPES.includes(hit)) {
+    sel.value = hit;
+    sel.dataset.autofill = '1';
+    console.log('[autofill] 自動設定', { name, chemical_type: hit });
+  }
+}
+
+document.addEventListener('input', (e) => {
+  const input = e.target.closest('input[name="product_name"]');
+  if (!input) return;
+  if (input.form && input.form.querySelector('select[name="chemical_type"]')) {
+    clearTimeout(AUTO_TIMER);
+    AUTO_TIMER = setTimeout(() => autofillChemicalType(input), 350);
+  }
+});
+
+document.addEventListener('change', (e) => {
+  const sel = e.target.closest('select[name="chemical_type"]');
+  if (sel) { sel.dataset.autofill = '0'; return; }
+  const input = e.target.closest('input[name="product_name"]');
+  if (input) autofillChemicalType(input);
+});
+
+/* ================================================================
+ * v1.6.0 薬剤種類管理（未分類の一括編集）
+ * ================================================================ */
+const CHEM_UI = { rows: [], showAll: false, query: '', dirty: new Map(), busy: false };
+
+async function viewChemicalTypes(root, params, id) {
+  root.innerHTML = '<div class="empty">読み込んでいます…</div>';
+  let rows = [];
+  let err = null;
+  try {
+    rows = CHEM_UI.showAll
+      ? await db.fetchInventory({})                       // 全件（マスター編集）
+      : await db.fetchUnclassified();                     // 未分類のみ
+  } catch (e) { err = e; }
+  if (id !== state.renderId) return;
+
+  const q = CHEM_UI.query.trim();
+  const list = q ? rows.filter((r) => String(r.product_name || '').includes(q)) : rows;
+  CHEM_UI.rows = list;
+  CHEM_UI.dirty = new Map();
+
+  console.log('[chemical] 表示件数', list.length, '/ 未分類', rows.filter((r) => !r.chemical_type || r.chemical_type === '未分類').length);
+
+  root.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h2>薬剤種類管理</h2>
+        <p class="count-line">${err ? '<b class="is-error">取得できませんでした</b>' : `対象 <b>${list.length}</b> 件${CHEM_UI.showAll ? '（全件）' : '（未分類のみ）'}`}</p>
+      </div>
+      <div class="spacer"></div>
+      <button class="btn btn-sm btn-ghost" type="button" id="chemToggle">${CHEM_UI.showAll ? '未分類のみ表示' : '全件を表示'}</button>
+      <button class="btn btn-primary" type="button" id="chemSave" disabled>まとめて保存</button>
+    </div>
+
+    ${err ? `<div class="card empty"><strong>一覧を取得できませんでした</strong>${esc(err.message)}</div>` : `
+    <div class="card filter-bar">
+      <label class="field"><span>品名で絞り込み</span><input id="chemQuery" value="${esc(CHEM_UI.query)}" placeholder="ディアナ"></label>
+      <div class="filter-actions">
+        <label class="chem-check"><input type="checkbox" id="chemAll"> 表示中をすべて選択</label>
+      </div>
+    </div>
+
+    <div class="card table-card">
+      <table class="data chem-table">
+        <thead><tr>
+          <th class="ta-c" style="width:40px"></th>
+          <th>品名</th><th>ロットID</th><th>現在の種類</th><th>変更後の種類</th>
+        </tr></thead>
+        <tbody>
+          ${list.map((r) => `
+            <tr data-row="${esc(r.id)}">
+              <td class="ta-c"><input type="checkbox" class="chem-pick" data-id="${esc(r.id)}"></td>
+              <td>${esc(r.product_name)}</td>
+              <td class="mono">${esc(r.lot_id)}</td>
+              <td>${r.chemical_type && r.chemical_type !== '未分類'
+                ? `<span class="chip chem-chip">${esc(r.chemical_type)}</span>`
+                : '<span class="chem-none">未分類</span>'}</td>
+              <td>
+                <select class="chem-select" data-id="${esc(r.id)}" data-before="${esc(r.chemical_type || '')}">
+                  <option value="">— 選択 —</option>
+                  ${CHEMICAL_TYPES.map((t) => `<option value="${esc(t)}" ${r.chemical_type === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+                  ${CHEMICAL_TYPE_LEGACY.includes(r.chemical_type) ? `<option value="${esc(r.chemical_type)}" selected>${esc(r.chemical_type)}（旧）</option>` : ''}
+                </select>
+              </td>
+            </tr>`).join('') || '<tr><td colspan="5" class="empty">対象の農薬はありません。</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+
+    <p class="hint">変更した行だけが保存されます。更新するのは <b>chemical_type</b> だけで、在庫量・状態・使用履歴・防除記録には触れません。</p>`}
+  `;
+
+  if (err) return;
+
+  const $root = root;
+  $root.querySelector('#chemQuery').addEventListener('change', (e) => { CHEM_UI.query = e.target.value; route(); });
+  $root.querySelector('#chemToggle').addEventListener('click', () => { CHEM_UI.showAll = !CHEM_UI.showAll; route(); });
+  $root.querySelector('#chemAll').addEventListener('change', (e) => {
+    $root.querySelectorAll('.chem-pick').forEach((c) => { c.checked = e.target.checked; });
+  });
+  $root.querySelectorAll('.chem-select').forEach((sel) => {
+    sel.addEventListener('change', () => {
+      const idv = sel.dataset.id;
+      const before = sel.dataset.before || '';
+      const val = sel.value;
+      if (val && typeKey(val) !== typeKey(before)) CHEM_UI.dirty.set(idv, val);
+      else CHEM_UI.dirty.delete(idv);
+      const n = CHEM_UI.dirty.size;
+      const btn = $root.querySelector('#chemSave');
+      btn.disabled = n === 0;
+      btn.textContent = n ? `まとめて保存（${n}件）` : 'まとめて保存';
+    });
+  });
+  $root.querySelector('#chemSave').addEventListener('click', () => saveChemicalTypes());
+}
+
+async function saveChemicalTypes() {
+  if (CHEM_UI.busy || !CHEM_UI.dirty.size) return;
+  CHEM_UI.busy = true;
+  const btn = document.getElementById('chemSave');
+  const pairs = [...CHEM_UI.dirty.entries()].map(([id, chemical_type]) => ({ id, chemical_type }));
+  if (btn) { btn.disabled = true; btn.textContent = `保存中… 0/${pairs.length}`; }
+  console.log('[chemical] BEFORE 一括保存', pairs.length, '件');
+  try {
+    const res = await db.updateChemicalTypesBulk(pairs, (done, total) => {
+      if (btn) btn.textContent = `保存中… ${done}/${total}`;
+    });
+    console.log('[chemical] AFTER 一括保存', { ok: res.done.length, failed: res.failed.length });
+    if (res.failed.length) {
+      toast(`${res.done.length}件を保存、${res.failed.length}件が失敗しました（${res.failed[0].error}）`, 'err');
+    } else {
+      toast(`${res.done.length}件の薬剤種類を保存しました。`);
+    }
+    CHEM_UI.busy = false;
+    route();
+  } catch (err) {
+    CHEM_UI.busy = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'まとめて保存'; }
+    toast(err.message, 'err');
+  }
 }
 
 async function viewExport(root, params, id) {
@@ -2341,7 +2519,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.5.5" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.6.0" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2525,7 +2703,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.5.5';
+      const version = $('#bkVersion')?.value.trim() || '1.6.0';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -2739,7 +2917,7 @@ boot();
 
 
 /* ==================================================================
- * v1.5.5 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.6.0 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」

@@ -51,7 +51,7 @@ export const LABELS = Object.fromEntries(FIELDS.map((f) => [f.key, f.label]));
 /* ------------------------------------------------------------------ 薬剤種類 */
 /** 選択値に無い表記ゆれを吸収する。空欄・不明は「未分類」（取込エラーにしない） */
 export const CHEMICAL_TYPE_VALUES = ['殺虫剤', '殺菌剤', '殺ダニ剤', '除草剤', '展着剤',
-  '植物成長調整剤', '混用資材', 'その他', '未分類'];
+  '植調剤', 'その他', '植物成長調整剤', '混用資材', '未分類'];
 
 export function normalizeChemicalType(value) {
   const t = norm(value);
@@ -63,14 +63,15 @@ export function normalizeChemicalType(value) {
   if (/殺菌|抗菌|ボルドー/.test(t)) return '殺菌剤';
   if (/除草/.test(t)) return '除草剤';
   if (/展着|展延|浸透/.test(t)) return '展着剤';
-  if (/成長調整|植物ホルモン|調整剤/.test(t)) return '植物成長調整剤';
+  if (/植調/.test(t)) return '植調剤';
+  if (/成長調整|植物ホルモン|調整剤/.test(t)) return '植調剤';
   if (/混用|資材/.test(t)) return '混用資材';
   if (/その他|他/.test(t)) return 'その他';
   return '未分類';
 }
 
 
-/* ------------------------------------------ v1.5.5 照合キー（正規化） */
+/* ------------------------------------------ v1.6.0 照合キー（正規化） */
 /**
  * 農薬名の照合キー。
  * 前後空白除去 → 全角/半角統一(NFKC) → 全空白(全角含む)・改行・タブ除去 →
@@ -374,9 +375,9 @@ export function buildTemplate(XLSX) {
 
 
 /* ==================================================================
- * v1.5.5 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
+ * v1.6.0 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
  * ================================================================== */
-// v1.5.5: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
+// v1.6.0: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
 const TYPE_HEADERS = ['所在②', '所在2', '所在（2）', '所在(2)', '所在Ⅱ', '所在B'];
 const STORAGE_HEADERS = [];
 const LOT_HEADERS = ['ロットID', 'ロット', 'ロット番号', 'LOTID', 'LOT'];

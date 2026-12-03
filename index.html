@@ -40,7 +40,7 @@
       <h1>防除記録から、<br>在庫と使用履歴がつながる。</h1>
       <p>防除用薬剤希釈倍率計算記録書を電子化し、散布の記録から使用履歴と在庫の減算を行います。農薬取締法に基づく帳簿の考え方に沿って、誰がいつどこで何を使ったかを後から確認できます。</p>
     </div>
-    <p class="auth-meta">v1.5.5 ／ Supabase × PostgreSQL ／ Vercel</p>
+    <p class="auth-meta">v1.6.0 ／ Supabase × PostgreSQL ／ Vercel</p>
   </div>
 
   <div class="auth-main">
@@ -82,12 +82,13 @@
       <span class="auth-mark" aria-hidden="true"></span>
       <div>
         <strong>農薬在庫管理</strong>
-        <span>v1.5.5</span>
+        <span>v1.6.0</span>
       </div>
     </div>
     <nav class="rail-nav" aria-label="メニュー">
       <a href="#/dashboard" data-nav="dashboard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="8" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="3" y="15" width="7" height="6" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/></svg><span>ダッシュボード</span></a>
       <a href="#/inventory" data-nav="inventory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l3-4h12l3 4v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/><path d="M3 8h18M9 12h6"/></svg><span>農薬一覧</span></a>
+      <a href="#/chemical" data-nav="chemical"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18" cy="18" r="2"/></svg><span>薬剤種類</span></a>
       <a href="#/register" data-nav="register"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>農薬登録</span></a>
       <a href="#/spray" data-nav="spray"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18h16M6 18V9h4v9M14 18V5h5v13"/><path d="M14 9h5M10 6h4"/></svg><span>防除記録</span></a>
       <a href="#/usage" data-nav="usage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg><span>使用履歴一覧</span></a>
@@ -121,6 +122,7 @@
   <nav class="tabbar" aria-label="モバイルメニュー">
     <a href="#/dashboard" data-nav="dashboard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="8" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="3" y="15" width="7" height="6" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/></svg><span>ホーム</span></a>
     <a href="#/inventory" data-nav="inventory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l3-4h12l3 4v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/><path d="M3 8h18M9 12h6"/></svg><span>在庫</span></a>
+    <a href="#/chemical" data-nav="chemical"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18" cy="18" r="2"/></svg><span>種類</span></a>
     <a href="#/spray" data-nav="spray"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18h16M6 18V9h4v9M14 18V5h5v13"/><path d="M14 9h5M10 6h4"/></svg><span>防除</span></a>
     <a href="#/ledger" data-nav="ledger"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg><span>台帳</span></a>
     <a href="#/export" data-nav="export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg><span>出力</span></a>
