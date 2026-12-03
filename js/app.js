@@ -1,11 +1,11 @@
 /**
- * 農薬在庫管理システム v1.5.4 — 画面ロジック
+ * 農薬在庫管理システム v1.5.5 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
          LOT_STOCK_UNIT, LOT_FILTER_TEXT } from './config.js';
-import { normalizeChemicalType, parseTypeFile } from './excel.js';
+import { normalizeChemicalType, parseTypeFile, nameKey, lotKey, similarity } from './excel.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
 
@@ -1208,7 +1208,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.5.4 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.5.5 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -2341,7 +2341,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.5.4" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.5.5" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2525,7 +2525,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.5.4';
+      const version = $('#bkVersion')?.value.trim() || '1.5.5';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -2739,7 +2739,7 @@ boot();
 
 
 /* ==================================================================
- * v1.5.4 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.5.5 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
@@ -2748,8 +2748,9 @@ const TYPEIMP = { parsed: null, match: null, result: null, probe: null, backupRo
 const LOT_NEW_RE = /^[0-9]{8}-[0-9]{3}$/;
 const LOT_OLD_RE = /^LOT-[0-9]{8}-[0-9]{4}$/;
 
+/** 種類の比較用キー（前後空白・全角空白・大小の差を無視） */
 const typeKey = (v) => String(v === null || v === undefined ? '' : v)
-  .normalize('NFKC').replace(/\s+/g, '').toUpperCase();
+  .normalize('NFKC').replace(/[\s\u3000]+/g, '').toLowerCase();
 
 function typeImp() { return document.getElementById('typeImp'); }
 function typeImpBody() { const el = typeImp(); return el ? el.querySelector('#typeImpBody') : null; }
@@ -2931,38 +2932,77 @@ function matchTypeRows(records, lots) {
   const byNameLot = new Map();
   const byName = new Map();
   for (const l of lots) {
-    const key = typeKey(l.lot_id);
-    byLot.set(key, l);
-    byNameLot.set(`${typeKey(l.product_name)}|${key}`, l);
-    const nk = typeKey(l.product_name);
-    byName.set(nk, byName.has(nk) ? null : l); // 同名が複数あれば null（一意のみ照合）
+    const lk = lotKey(l.lot_id);
+    const nk = nameKey(l.product_name);
+    if (lk) byLot.set(lk, l);
+    if (lk && nk) byNameLot.set(`${nk}|${lk}`, l);
+    if (nk) {
+      if (!byName.has(nk)) byName.set(nk, []);
+      byName.get(nk).push(l);
+    }
   }
+
   const matched = [];
   const unmatched = [];
   const counts = new Map();
+
   for (const r of records) {
     counts.set(r.chemical_type, (counts.get(r.chemical_type) || 0) + 1);
-    const key = typeKey(r.lot_id);
-    let row = key ? byLot.get(key) : null;
-    let how = 'lot_id';
-    if (!row && key) {
-      row = byNameLot.get(`${typeKey(r.product_name)}|${key}`) || null;
-      how = 'product_name+lot_id';
+    const lk = lotKey(r.lot_id);
+    const nk = nameKey(r.product_name);
+    const hits = [];
+
+    // ① ロットID一致
+    if (lk && byLot.has(lk)) hits.push({ row: byLot.get(lk), how: 'lot_id' });
+
+    // ② 品名＋ロットID一致（①で採れなかった行だけ）
+    if (lk && nk && byNameLot.has(`${nk}|${lk}`)) {
+      const row = byNameLot.get(`${nk}|${lk}`);
+      if (!hits.some((h) => h.row.id === row.id)) hits.push({ row, how: 'product_name+lot_id' });
     }
-    if (!row && !key) {
-      const uniq = byName.get(typeKey(r.product_name));
-      if (uniq) { row = uniq; how = 'product_name'; }
+
+    // ③ 品名一致（同じ品名の全ロットを対象。ロットIDが食い違う場合も更新する）
+    if (nk && byName.has(nk)) {
+      for (const row of byName.get(nk)) {
+        if (!hits.some((h) => h.row.id === row.id)) {
+          hits.push({ row, how: lk ? 'product_name(ロット不一致)' : 'product_name' });
+        }
+      }
     }
-    if (row) matched.push({ row, next: r.chemical_type, current: row.chemical_type, how, source: r });
-    else unmatched.push({ ...r, insertable: !!typeInsertPayload(r) });
+
+    // ④ 類似一致（正規化しても一致しない表記ゆれ。0.85以上のみ）
+    if (!hits.length && nk) {
+      let best = null;
+      for (const l of lots) {
+        const sc = similarity(r.product_name, l.product_name);
+        if (!best || sc > best.score) best = { row: l, score: sc };
+      }
+      if (best && best.score >= 0.85) hits.push({ row: best.row, how: `similar(${best.score.toFixed(2)})` });
+    }
+
+    if (hits.length) {
+      for (const h of hits) {
+        matched.push({ row: h.row, next: r.chemical_type, current: h.row.chemical_type, how: h.how, source: r });
+      }
+    } else {
+      // 候補（DB側の近い名前）を最大3件つける
+      const cands = lots
+        .map((l) => ({ name: l.product_name, lot: l.lot_id, score: similarity(r.product_name, l.product_name) }))
+        .filter((c) => c.score > 0.4)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 3);
+      unmatched.push({ ...r, insertable: !!typeInsertPayload(r), candidates: cands });
+    }
   }
+
   return {
     matched,
     unmatched,
     counts,
-    lotHits: matched.filter((x) => x.how === 'lot_id').length,
-    nameLotHits: matched.filter((x) => x.how === 'product_name+lot_id').length,
-    nameHits: matched.filter((x) => x.how === 'product_name').length,
+    lotHits: new Set(matched.filter((x) => x.how === 'lot_id').map((x) => x.row.id)).size,
+    nameLotHits: new Set(matched.filter((x) => x.how.startsWith('product_name+')).map((x) => x.row.id)).size,
+    nameHits: new Set(matched.filter((x) => x.how.startsWith('product_name')).map((x) => x.row.id)).size,
+    similarHits: new Set(matched.filter((x) => x.how.startsWith('similar')).map((x) => x.row.id)).size,
   };
 }
 
@@ -3114,7 +3154,14 @@ async function runTypeImport() {
     const errors = [];
     const changes = [];
 
-    for (const plan of m.matched) {
+    // 同じ DB 行が複数の Excel 行に当たった場合は1回だけ更新する
+    const planById = new Map();
+    for (const plan of m.matched) if (!planById.has(plan.row.id)) planById.set(plan.row.id, plan);
+    const plans = [...planById.values()];
+    console.log('[typeImport] 更新対象（重複排除後）', plans.length, '行 / 照合内訳',
+      { lot_id: m.lotHits, 品名ロット: m.nameLotHits, 品名: m.nameHits, 類似: m.similarHits });
+
+    for (const plan of plans) {
       try {
         if (typeKey(plan.next) === typeKey(plan.current)) { unchanged += 1; continue; }
         await db.updateChemicalType(plan.row.id, plan.next);
@@ -3130,6 +3177,14 @@ async function runTypeImport() {
       const res = await db.createPesticidesBulk(createList);
       inserted = (res.done || []).length;
       (res.failed || []).forEach((f) => errors.push({ lot: f.row.lot_id, name: f.row.product_name, why: f.message }));
+    }
+
+    let unclassified = [];
+    try {
+      unclassified = await db.fetchUnclassified();
+      console.log('[typeImport] 未分類のまま残った行', unclassified.length, unclassified);
+    } catch (err) {
+      console.warn('[typeImport] 未分類一覧の取得に失敗', err.message);
     }
 
     let dist = null;

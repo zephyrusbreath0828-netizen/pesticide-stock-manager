@@ -70,6 +70,53 @@ export function normalizeChemicalType(value) {
 }
 
 
+/* ------------------------------------------ v1.5.5 照合キー（正規化） */
+/**
+ * 農薬名の照合キー。
+ * 前後空白除去 → 全角/半角統一(NFKC) → 全空白(全角含む)・改行・タブ除去 →
+ * 括弧とその中身除去 → 記号除去 → 英字大小統一 → 容量/単位の末尾除去
+ */
+export function nameKey(value) {
+  if (value === null || value === undefined) return '';
+  let t = String(value).normalize('NFKC');
+  t = t.replace(/[\r\n\t]/g, ' ');
+  t = t.replace(/[\s\u3000]+/g, '');
+  t = t.replace(/[（(\[【][^）)\]】]*[）)\]】]/g, '');
+  t = t.replace(/[、,，.．。・:：;；'"“”‘’!！?？#＃*※\-ー‐–—_/／\\|｜]/g, '');
+  t = t.toLowerCase();
+  t = t.replace(/(\d+(?:\.\d+)?)(?:ml|l|kg|g|cc|ℓ|㍑|㌘|㌔)$/i, '');
+  return t.trim();
+}
+
+/** ロットIDの照合キー（全角/半角統一・空白除去・大小統一） */
+export function lotKey(value) {
+  if (value === null || value === undefined) return '';
+  return String(value).normalize('NFKC').replace(/[\s\u3000]+/g, '').toUpperCase();
+}
+
+/** 2文字グラムの一致率（0〜1）。表記ゆれ候補の提示に使う。 */
+export function similarity(a, b) {
+  const x = nameKey(a); const y = nameKey(b);
+  if (!x || !y) return 0;
+  if (x === y) return 1;
+  if (x.includes(y) || y.includes(x)) {
+    return Math.min(x.length, y.length) / Math.max(x.length, y.length) * 0.95 + 0.05;
+  }
+  const gram = (s) => {
+    const m = new Map();
+    for (let i = 0; i < s.length - 1; i += 1) {
+      const g = s.slice(i, i + 2);
+      m.set(g, (m.get(g) || 0) + 1);
+    }
+    return m;
+  };
+  const ga = gram(x); const gb = gram(y);
+  let inter = 0; let total = 0;
+  ga.forEach((n, g) => { total += n; inter += Math.min(n, gb.get(g) || 0); });
+  gb.forEach((n) => { total += n; });
+  return total ? (2 * inter) / total : 0;
+}
+
 /* ------------------------------------------------------------------ 正規化 */
 export function norm(value) {
   if (value === null || value === undefined) return '';
@@ -327,9 +374,9 @@ export function buildTemplate(XLSX) {
 
 
 /* ==================================================================
- * v1.5.4 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
+ * v1.5.5 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
  * ================================================================== */
-// v1.5.4: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
+// v1.5.5: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
 const TYPE_HEADERS = ['所在②', '所在2', '所在（2）', '所在(2)', '所在Ⅱ', '所在B'];
 const STORAGE_HEADERS = [];
 const LOT_HEADERS = ['ロットID', 'ロット', 'ロット番号', 'LOTID', 'LOT'];

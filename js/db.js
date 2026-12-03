@@ -516,7 +516,7 @@ export async function createPesticidesBulk(list) {
 }
 
 
-/* ------------------------------------------ v1.5.4 v_inventory 診断 */
+/* ------------------------------------------ v1.5.5 v_inventory 診断 */
 /**
  * 農薬一覧ビューに chemical_type があるかを確認する（読み取りのみ）。
  * 無い場合は SQL（sql/v_inventory_v1.5.4.sql）の実行が必要。
@@ -533,7 +533,7 @@ export async function probeInventoryView() {
   };
 }
 
-/* ------------------------------------------ v1.5.4 DBオブジェクト診断 */
+/* ------------------------------------------ v1.5.5 DBオブジェクト診断 */
 /** 薬剤種類更新機能が実際に使う DB オブジェクト（これ以外は使いません）。 */
 export const TYPE_IMPORT_OBJECTS = [
   { kind: 'table', name: 'pesticide_master', note: 'SELECT(id,lot_id,product_name,chemical_type) / UPDATE(chemical_type)' },
@@ -629,7 +629,7 @@ export async function diagnoseDb(scope = 'all') {
   return { items, lines, ng, unknown, ok: ng.length === 0 };
 }
 
-/* ------------------------------------------ v1.5.4 薬剤種類の一括更新 */
+/* ------------------------------------------ v1.5.5 薬剤種類の一括更新 */
 /**
  * 薬剤種類更新の前提を「読み取りのみ」で点検する。
  * 判定に使うのは chemical_type 列の有無だけ。バージョンは参考表示。
@@ -739,6 +739,17 @@ export async function updateChemicalType(id, chemicalType) {
   return data;
 }
 
+
+/** chemical_type が「未分類」の行（ロット単位）を取得する。 */
+export async function fetchUnclassified() {
+  const { data, error } = await supabase.from('pesticide_master')
+    .select('id, lot_id, product_name, chemical_type')
+    .or('chemical_type.is.null,chemical_type.eq.未分類')
+    .order('product_name', { ascending: true })
+    .limit(2000);
+  if (error) throw new Error(toMessage(error));
+  return data || [];
+}
 
 /** 取込後の分布表示用：全件の chemical_type を集計する（group by chemical_type 相当）。 */
 export async function fetchChemicalTypeCounts() {
