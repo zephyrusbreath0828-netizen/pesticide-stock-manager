@@ -37,6 +37,34 @@ export const FIELDS = [
   { key: 'ingredient',     label: '有効成分',   aliases: ['有効成分', '成分', '有効成分名'] },
   { key: 'chemical_type',  label: '薬剤種類',   aliases: ['薬剤種類', '農薬種類', '種類', '分類', '剤型分類'] },
   { key: 'hazard_type',    label: '法規区分',   aliases: ['法規区分', '危険物区分', '劇物区分', '毒物区分', '区分'] },
+  { key: 'business_office', label: '所在事業所', aliases: ['所在事業所', '事業所'] },
+  { key: 'container_volume', label: '容器記載容量', aliases: ['容器記載重量容量', '容器記載重量', '容器記載容量'] },
+  { key: 'inventory_date', label: '棚卸年月日', aliases: ['棚卸年月日', '棚卸日'] },
+  { key: 'purchaser', label: '購入者', aliases: ['購入者', '購入担当'] },
+  { key: 'registration_no', label: '登録番号', aliases: ['農薬登録番号等', '農薬登録番号', '登録番号'] },
+  { key: 'cas_no', label: 'CAS No', aliases: ['CASNo', 'CAS'] },
+  { key: 'sds_available', label: 'SDS入手', aliases: ['SDS入手', 'SDS'] },
+  { key: 'poison_class', label: '毒劇物', aliases: ['毒劇物', '毒物劇物'] },
+  { key: 'poison_appendix2', label: '劇物別表第2', aliases: ['劇物別表第2'] },
+  { key: 'poison_appendix2_94', label: '劇物別表第2-94', aliases: ['劇物別表第2-94'] },
+  { key: 'prtr_type', label: 'PRTR種別', aliases: ['PRTR種別'] },
+  { key: 'prtr_law_no', label: 'PRTR政令番号', aliases: ['PRTR政令番号'] },
+  { key: 'prtr_mgmt_no', label: 'PRTR管理番号', aliases: ['PRTR管理番号'] },
+  { key: 'fire_service_act', label: '消防法', aliases: ['消防法'] },
+  { key: 'special_rule', label: '特化則', aliases: ['特化則'] },
+  { key: 'organic_rule', label: '有機則', aliases: ['有機則'] },
+  { key: 'risk_assessment', label: 'リスクアセスメント', aliases: ['リスクアセスメント'] },
+  { key: 'jisui', label: '事推', aliases: ['事推'] },
+  { key: 'ghs_flame', label: 'GHS炎', aliases: ['炎'] },
+  { key: 'ghs_flame_over', label: 'GHS炎上の炎', aliases: ['炎上の炎'] },
+  { key: 'ghs_explosion', label: 'GHS爆弾', aliases: ['爆弾の爆発'] },
+  { key: 'ghs_corrosive', label: 'GHS腐食性', aliases: ['腐食性'] },
+  { key: 'ghs_gas_cyl', label: 'GHSガス', aliases: ['ガスボンベ'] },
+  { key: 'ghs_skull', label: 'GHSどくろ', aliases: ['どくろ'] },
+  { key: 'ghs_exclamation', label: 'GHS感嘆符', aliases: ['感嘆符'] },
+  { key: 'ghs_environment', label: 'GHS環境', aliases: ['環境'] },
+  { key: 'ghs_health', label: 'GHS健康有害性', aliases: ['健康有害性'] },
+
   { key: 'loc1',           label: '所在①',      aliases: ['所在1', '所在'] },
   { key: 'loc2',           label: '所在②',      aliases: ['所在2'] },
   { key: 'loc3',           label: '所在③',      aliases: ['所在3'] },
@@ -75,7 +103,7 @@ export function normalizeChemicalType(value) {
 }
 
 
-/* ------------------------------------------ v1.6.0 照合キー（正規化） */
+/* ------------------------------------------ v1.6.1 照合キー（正規化） */
 /**
  * 農薬名の照合キー。
  * 前後空白除去 → 全角/半角統一(NFKC) → 全空白(全角含む)・改行・タブ除去 →
@@ -308,6 +336,33 @@ export function parseSheet(XLSX, workbook) {
         ingredient: text('ingredient'),
         chemical_type: normalizeChemicalType(text('chemical_type')),
         hazard_type: normalizeHazardType(text('hazard_type')),
+        business_office: text('business_office'),
+        container_volume: toNumber(text('container_volume')),
+        inventory_date: toISODate(text('inventory_date'), XLSX) || null,
+        purchaser: text('purchaser'),
+        registration_no: text('registration_no'),
+        cas_no: text('cas_no'),
+        sds_available: text('sds_available'),
+        poison_class: text('poison_class'),
+        poison_appendix2: text('poison_appendix2'),
+        poison_appendix2_94: text('poison_appendix2_94'),
+        prtr_type: text('prtr_type'),
+        prtr_law_no: text('prtr_law_no'),
+        prtr_mgmt_no: text('prtr_mgmt_no'),
+        fire_service_act: text('fire_service_act'),
+        special_rule: text('special_rule'),
+        organic_rule: text('organic_rule'),
+        risk_assessment: text('risk_assessment'),
+        jisui: text('jisui'),
+        ghs_flame: text('ghs_flame'),
+        ghs_flame_over: text('ghs_flame_over'),
+        ghs_explosion: text('ghs_explosion'),
+        ghs_corrosive: text('ghs_corrosive'),
+        ghs_gas_cyl: text('ghs_gas_cyl'),
+        ghs_skull: text('ghs_skull'),
+        ghs_exclamation: text('ghs_exclamation'),
+        ghs_environment: text('ghs_environment'),
+        ghs_health: text('ghs_health'),
         storage_location: location,
         container_type: text('container_type'),
         arrival_date: arrival || '',
@@ -353,6 +408,33 @@ export function toPayload(records) {
     ingredient: r.data.ingredient,
     chemical_type: r.data.chemical_type || '未分類',
     hazard_type: r.data.hazard_type || '未分類',
+    business_office: r.data.business_office || '',
+    container_volume: r.data.container_volume,
+    inventory_date: r.data.inventory_date,
+    purchaser: r.data.purchaser || '',
+    registration_no: r.data.registration_no || '',
+    cas_no: r.data.cas_no || '',
+    sds_available: r.data.sds_available || '',
+    poison_class: r.data.poison_class || '',
+    poison_appendix2: r.data.poison_appendix2 || '',
+    poison_appendix2_94: r.data.poison_appendix2_94 || '',
+    prtr_type: r.data.prtr_type || '',
+    prtr_law_no: r.data.prtr_law_no || '',
+    prtr_mgmt_no: r.data.prtr_mgmt_no || '',
+    fire_service_act: r.data.fire_service_act || '',
+    special_rule: r.data.special_rule || '',
+    organic_rule: r.data.organic_rule || '',
+    risk_assessment: r.data.risk_assessment || '',
+    jisui: r.data.jisui || '',
+    ghs_flame: r.data.ghs_flame || '',
+    ghs_flame_over: r.data.ghs_flame_over || '',
+    ghs_explosion: r.data.ghs_explosion || '',
+    ghs_corrosive: r.data.ghs_corrosive || '',
+    ghs_gas_cyl: r.data.ghs_gas_cyl || '',
+    ghs_skull: r.data.ghs_skull || '',
+    ghs_exclamation: r.data.ghs_exclamation || '',
+    ghs_environment: r.data.ghs_environment || '',
+    ghs_health: r.data.ghs_health || '',
     storage_location: r.data.storage_location,
     container_type: r.data.container_type,
     arrival_date: r.data.arrival_date,
@@ -393,9 +475,9 @@ export function buildTemplate(XLSX) {
 
 
 /* ==================================================================
- * v1.6.0 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
+ * v1.6.1 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
  * ================================================================== */
-// v1.6.0: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
+// v1.6.1: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
 const TYPE_HEADERS = ['所在②', '所在2', '所在（2）', '所在(2)', '所在Ⅱ', '所在B'];
 const STORAGE_HEADERS = [];
 const LOT_HEADERS = ['ロットID', 'ロット', 'ロット番号', 'LOTID', 'LOT'];

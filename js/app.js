@@ -1,5 +1,5 @@
 /**
- * 農薬在庫管理システム v1.6.0 — 画面ロジック
+ * 農薬在庫管理システム v1.6.1 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
@@ -601,6 +601,119 @@ async function viewInventory(root, params, id) {
   if ($('#invRetry', root)) $('#invRetry', root).addEventListener('click', () => route());
 }
 
+
+/* ------------------------------------------ v1.6.1 詳細情報 */
+const DETAIL_ROWS = [
+  ['所在事業所', 'business_office'],
+  ['購入者', 'purchaser'],
+  ['容器記載容量', (l) => (l.container_volume == null ? '' : `${num(l.container_volume)} ${esc(l.container_unit || '')}`)],
+  ['棚卸年月日', (l) => (l.inventory_date ? dateJP(l.inventory_date) : '')],
+  ['登録番号', 'registration_no'],
+  ['CAS No', 'cas_no'],
+  ['SDS入手', 'sds_available'],
+  ['毒劇物', 'poison_class'],
+  ['劇物 別表第2', 'poison_appendix2'],
+  ['劇物 別表第2-94', 'poison_appendix2_94'],
+  ['PRTR 種別', 'prtr_type'],
+  ['PRTR 政令番号', 'prtr_law_no'],
+  ['PRTR 管理番号', 'prtr_mgmt_no'],
+  ['消防法', 'fire_service_act'],
+  ['特化則', 'special_rule'],
+  ['有機則', 'organic_rule'],
+  ['リスクアセスメント', 'risk_assessment'],
+  ['事推', 'jisui'],
+];
+const GHS_ROWS = [
+  ['🔥 炎', 'ghs_flame'], ['🔥 炎上の炎', 'ghs_flame_over'], ['💥 爆発', 'ghs_explosion'],
+  ['🧪 腐食性', 'ghs_corrosive'], ['🛢 ガスボンベ', 'ghs_gas_cyl'], ['☠ どくろ', 'ghs_skull'],
+  ['⚠ 感嘆符', 'ghs_exclamation'], ['🌿 環境', 'ghs_environment'], ['🫁 健康有害性', 'ghs_health'],
+];
+
+function detailValue(lot, key) {
+  const v = typeof key === 'function' ? key(lot) : lot[key];
+  if (v === null || v === undefined || String(v).trim() === '') return '—';
+  return typeof key === 'function' ? v : esc(v);
+}
+
+function detailBlocks(lot) {
+  const kv = DETAIL_ROWS
+    .map(([label, key]) => `<div><span>${label}</span><b>${detailValue(lot, key)}</b></div>`)
+    .join('');
+  const ghs = GHS_ROWS
+    .filter(([, key]) => String(lot[key] || '').trim() && String(lot[key]).trim() !== 'ー' && String(lot[key]).trim() !== '-')
+    .map(([label, key]) => `<span class="chip ghs-chip" title="${esc(label)}：${esc(lot[key])}">${label} ${esc(lot[key])}</span>`)
+    .join('');
+  const filled = DETAIL_ROWS.filter(([, key]) => {
+    const v = typeof key === 'function' ? key(lot) : lot[key];
+    return v && String(v).trim() !== '' && String(v).trim() !== '—';
+  }).length;
+  return `
+    <h4 class="modal-sub">詳細情報（${filled}/${DETAIL_ROWS.length}項目）</h4>
+    <div class="kv-grid detail-grid">${kv}</div>
+    <p class="hint" style="margin:6px 0 12px">未入力の項目は Excel 取込（農薬リスト）または詳細編集から設定できます。</p>
+
+    <h4 class="modal-sub">GHS ラベル</h4>
+    <div class="ghs-row">${ghs || '<span class="muted">該当なし</span>'}</div>
+  `;
+}
+
+
+/* ------------------------------------------ v1.6.1 詳細編集 */
+const EDIT_FIELDS = [
+  ['business_office', '所在事業所'], ['purchaser', '購入者'],
+  ['container_volume', '容器記載容量'], ['inventory_date', '棚卸年月日', 'date'],
+  ['registration_no', '登録番号'], ['cas_no', 'CAS No'], ['sds_available', 'SDS入手'],
+  ['poison_class', '毒劇物'], ['poison_appendix2', '劇物 別表第2'], ['poison_appendix2_94', '劇物 別表第2-94'],
+  ['prtr_type', 'PRTR種別'], ['prtr_law_no', 'PRTR政令番号'], ['prtr_mgmt_no', 'PRTR管理番号'],
+  ['fire_service_act', '消防法'], ['special_rule', '特化則'], ['organic_rule', '有機則'],
+  ['risk_assessment', 'リスクアセスメント'], ['jisui', '事推'],
+  ['ghs_flame', 'GHS 炎'], ['ghs_flame_over', 'GHS 炎上の炎'], ['ghs_explosion', 'GHS 爆発'],
+  ['ghs_corrosive', 'GHS 腐食性'], ['ghs_gas_cyl', 'GHS ガスボンベ'], ['ghs_skull', 'GHS どくろ'],
+  ['ghs_exclamation', 'GHS 感嘆符'], ['ghs_environment', 'GHS 環境'], ['ghs_health', 'GHS 健康有害性'],
+];
+
+async function openDetailEditor(id) {
+  const { lot } = await db.fetchLot(id);
+  const inputs = EDIT_FIELDS.map(([key, label, type]) => `
+    <label class="field"><span>${label}</span>
+      <input name="${key}" type="${type || 'text'}" value="${esc(lot[key] == null ? '' : lot[key])}">
+    </label>`).join('');
+  openModal(`詳細情報の編集：${esc(lot.product_name)}`, `
+    <form id="detailForm" class="form-grid detail-form">
+      ${inputs}
+      <p class="form-error" id="detailErr" hidden></p>
+      <div class="form-actions" style="grid-column:1/-1">
+        <button class="btn btn-primary" type="submit">保存する</button>
+        <button class="btn btn-ghost" type="button" data-close-modal>閉じる</button>
+      </div>
+    </form>
+  `, { wide: true });
+
+  document.getElementById('detailForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const err = document.getElementById('detailErr');
+    const btn = form.querySelector('button[type="submit"]');
+    btn.disabled = true; btn.textContent = '保存中…';
+    try {
+      const values = {};
+      EDIT_FIELDS.forEach(([key]) => { values[key] = form[key].value.trim(); });
+      await db.updateLotDetails(id, values);
+      toast('詳細情報を保存しました。');
+      closeModal();
+      route();
+    } catch (err2) {
+      err.textContent = err2.message; err.hidden = false;
+      btn.disabled = false; btn.textContent = '保存する';
+    }
+  });
+}
+
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action="edit-detail"]');
+  if (btn) { e.preventDefault(); openDetailEditor(btn.dataset.id); }
+});
+
 async function openLot(lotId) {
   const { lot, usages } = await db.fetchLot(lotId);
   openModal(`ロット ${lot.lot_id}`, `
@@ -621,6 +734,8 @@ async function openLot(lotId) {
       <div><span>現在在庫量</span><b>${num(lot.current_weight)} ${WEIGHT_UNIT}</b></div>
     </div>
 
+    ${detailBlocks(lot)}
+
     <h4 class="modal-sub">使用履歴（${usages.length}件）</h4>
     ${usages.length ? `
       <table class="data compact">
@@ -639,6 +754,7 @@ async function openLot(lotId) {
 
     <div class="form-actions">
       <a class="btn btn-primary" href="#/spray/new?lot=${encodeURIComponent(lot.id)}">この容器で防除記録を作成</a>
+      <button class="btn" type="button" data-action="edit-detail" data-id="${esc(lot.id)}">詳細を編集</button>
       <button class="btn" type="button" data-action="retire-lot" data-id="${esc(lot.id)}">廃棄にする</button>
     </div>
   `, { wide: true });
@@ -1225,7 +1341,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.6.0 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.6.1 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -1942,6 +2058,14 @@ const COLUMNS = {
     { label: '品名', value: 'product_name' },
     { label: '薬剤種類', value: 'chemical_type' },
     { label: '法規区分', value: 'hazard_type' },
+    { label: '登録番号', value: 'registration_no' },
+    { label: 'CAS No', value: 'cas_no' },
+    { label: '毒劇物', value: 'poison_class' },
+    { label: '消防法', value: 'fire_service_act' },
+    { label: '特化則', value: 'special_rule' },
+    { label: '有機則', value: 'organic_rule' },
+    { label: 'PRTR種別', value: 'prtr_type' },
+    { label: 'リスクアセスメント', value: 'risk_assessment' },
     { label: 'ロットID', value: 'lot_id' },
     { label: '成分／濃度', value: 'ingredient' },
     { label: '保管場所', value: 'storage_location' },
@@ -2005,7 +2129,7 @@ async function collectFor(kind, filters) {
 
 
 /* ================================================================
- * v1.6.0 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
+ * v1.6.1 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
  * ================================================================ */
 let PRODUCT_TYPE_MAP = null;
 let AUTO_TIMER = null;
@@ -2065,7 +2189,7 @@ document.addEventListener('change', (e) => {
 });
 
 /* ================================================================
- * v1.6.0 薬剤種類管理（未分類の一括編集）
+ * v1.6.1 薬剤種類管理（未分類の一括編集）
  * ================================================================ */
 const CHEM_UI = { rows: [], showAll: false, query: '', dirty: new Map(), busy: false };
 
@@ -2559,7 +2683,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.6.0" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.6.1" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2743,7 +2867,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.6.0';
+      const version = $('#bkVersion')?.value.trim() || '1.6.1';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -2957,7 +3081,7 @@ boot();
 
 
 /* ==================================================================
- * v1.6.0 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.6.1 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」

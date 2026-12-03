@@ -1099,3 +1099,9 @@ body.is-locked { overflow: hidden; }
 .chem-none { color: #8a2d10; font-weight: 700; }
 .chem-chip { background: rgba(20,65,58,.10); color: var(--pine,#14413A); }
 .chem-select { min-width: 150px; padding: 6px 8px; border: 1px solid var(--line,#dde3e0); border-radius: 8px; background: #fff; font-size: 13px; }
+
+.detail-grid { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.detail-grid b { word-break: break-word; }
+.ghs-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.ghs-chip { background: #fdf6e8; border: 1px solid #e8d9b0; color: #7a5a10; font-weight: 700; }
+.detail-form { max-height: 60vh; overflow: auto; padding-right: 4px; }

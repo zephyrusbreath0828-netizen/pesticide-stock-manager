@@ -439,6 +439,28 @@ export async function createPesticide(payload) {
     .select('id, lot_id, product_name, current_weight, status').single());
 }
 
+const DETAIL_FIELDS = ['business_office','container_volume','inventory_date','purchaser','registration_no',
+  'cas_no','sds_available','poison_class','poison_appendix2','poison_appendix2_94',
+  'prtr_type','prtr_law_no','prtr_mgmt_no','fire_service_act','special_rule','organic_rule',
+  'risk_assessment','jisui','ghs_flame','ghs_flame_over','ghs_explosion','ghs_corrosive','ghs_gas_cyl',
+  'ghs_skull','ghs_exclamation','ghs_environment','ghs_health'];
+
+/** 詳細情報だけを更新する（在庫量・状態・種類には触れない） */
+export async function updateLotDetails(id, values) {
+  const payload = {};
+  for (const k of DETAIL_FIELDS) {
+    if (!(k in values)) continue;
+    const v = values[k];
+    if (v === '' || v === null || v === undefined) payload[k] = null;
+    else if (k === 'container_volume') payload[k] = Number(v);
+    else payload[k] = v;
+  }
+  const { data, error } = await supabase.from('pesticide_master').update(payload).eq('id', id)
+    .select('id, product_name').single();
+  if (error) throw new Error(toMessage(error));
+  return data;
+}
+
 export async function setLotStatus(id, status) {
   return unwrap(await supabase.from('pesticide_master').update({ status }).eq('id', id)
     .select('id, status').single());
@@ -518,7 +540,7 @@ export async function createPesticidesBulk(list) {
 }
 
 
-/* ------------------------------------------ v1.6.0 v_inventory 診断 */
+/* ------------------------------------------ v1.6.1 v_inventory 診断 */
 /**
  * 農薬一覧ビューに chemical_type があるかを確認する（読み取りのみ）。
  * 無い場合は SQL（sql/v_inventory_v1.5.4.sql）の実行が必要。
@@ -535,7 +557,7 @@ export async function probeInventoryView() {
   };
 }
 
-/* ------------------------------------------ v1.6.0 DBオブジェクト診断 */
+/* ------------------------------------------ v1.6.1 DBオブジェクト診断 */
 /** 薬剤種類更新機能が実際に使う DB オブジェクト（これ以外は使いません）。 */
 export const TYPE_IMPORT_OBJECTS = [
   { kind: 'table', name: 'pesticide_master', note: 'SELECT(id,lot_id,product_name,chemical_type) / UPDATE(chemical_type)' },
@@ -631,7 +653,7 @@ export async function diagnoseDb(scope = 'all') {
   return { items, lines, ng, unknown, ok: ng.length === 0 };
 }
 
-/* ------------------------------------------ v1.6.0 薬剤種類の一括更新 */
+/* ------------------------------------------ v1.6.1 薬剤種類の一括更新 */
 /**
  * 薬剤種類更新の前提を「読み取りのみ」で点検する。
  * 判定に使うのは chemical_type 列の有無だけ。バージョンは参考表示。
@@ -753,7 +775,7 @@ export async function fetchUnclassified() {
   return data || [];
 }
 
-/* ------------------------------------------ v1.6.0 薬剤種類管理 */
+/* ------------------------------------------ v1.6.1 薬剤種類管理 */
 /** 品名 → { chemical_type, hazard_type } の対応表（自動補完用）。 */
 export async function fetchProductTypeMap() {
   const { data, error } = await supabase.from('pesticide_master')
