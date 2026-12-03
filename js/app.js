@@ -1,10 +1,11 @@
 /**
- * 農薬在庫管理システム v1.6.3 — 画面ロジック
+ * 農薬在庫管理システム v1.7.0 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
-         LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY, HAZARD_TYPES, HAZARD_TYPES_ALL } from './config.js';
+         LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY, HAZARD_TYPES, HAZARD_TYPES_ALL,
+         ALLOWED_EMAIL_DOMAIN } from './config.js';
 import { normalizeChemicalType, parseTypeFile, nameKey, lotKey, similarity } from './excel.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
@@ -171,6 +172,11 @@ $('#authForm').addEventListener('submit', async (event) => {
     errEl.hidden = false;
     return;
   }
+  if (!db.isAllowedEmail(email, ALLOWED_EMAIL_DOMAIN)) {
+    errEl.textContent = `このシステムは @${ALLOWED_EMAIL_DOMAIN} のメールアドレスのみ利用できます。`;
+    errEl.hidden = false;
+    return;
+  }
 
   const button = $('#authSubmit');
   button.disabled = true;
@@ -180,7 +186,7 @@ $('#authForm').addEventListener('submit', async (event) => {
     } else {
       const result = await db.signUp(email, password);
       if (result.session) return;
-      infoEl.textContent = '確認メールを送信しました。メールのリンクを開いてからログインしてください。';
+      infoEl.textContent = `確認メールを送信しました。メールのリンクを開いてからログインしてください（@${ALLOWED_EMAIL_DOMAIN} のみ登録できます）。`;
       infoEl.hidden = false;
     }
   } catch (err) {
@@ -199,6 +205,21 @@ $('#signOutBtn').addEventListener('click', async () => {
 });
 
 function showApp(session) {
+  // 許可ドメイン以外はアプリを表示しない（DB側トリガーと二重で防御）
+  const mail = session?.user?.email || '';
+  if (mail && !db.isAllowedEmail(mail, ALLOWED_EMAIL_DOMAIN)) {
+    console.warn('[auth] 許可外ドメインのためサインアウト', mail);
+    db.signOut().then(() => {
+      $('#auth').hidden = false;
+      $('#app').hidden = true;
+      const err = $('#authError');
+      if (err) {
+        err.textContent = `このシステムは @${ALLOWED_EMAIL_DOMAIN} のアカウントのみ利用できます（ログイン中: ${mail}）。`;
+        err.hidden = false;
+      }
+    });
+    return;
+  }
   state.session = session;
   $('#boot').hidden = true;
   $('#auth').hidden = true;
@@ -602,7 +623,7 @@ async function viewInventory(root, params, id) {
 }
 
 
-/* ------------------------------------------ v1.6.3 詳細情報 */
+/* ------------------------------------------ v1.7.0 詳細情報 */
 const DETAIL_ROWS = [
   ['所在事業所', 'business_office'],
   ['購入者', 'purchaser'],
@@ -658,7 +679,7 @@ function detailBlocks(lot) {
 }
 
 
-/* ------------------------------------------ v1.6.3 詳細編集 */
+/* ------------------------------------------ v1.7.0 詳細編集 */
 const EDIT_FIELDS = [
   ['business_office', '所在事業所'], ['purchaser', '購入者'],
   ['container_volume', '容器記載容量'], ['inventory_date', '棚卸年月日', 'date'],
@@ -1199,7 +1220,7 @@ async function viewSprayForm(root, params, id) {
   const typeOfLot = (lot) => lot.chemical_type
     || dilutionOf(lot.product_name)?.chemical_type
     || UNCLASSIFIED;
-  // v1.6.3: 在庫に存在する種類だけに絞らず、正式分類すべてを選べるようにする
+  // v1.7.0: 在庫に存在する種類だけに絞らず、正式分類すべてを選べるようにする
   const typeOptions = Array.from(new Set(lots.map(typeOfLot).filter(Boolean))).sort();
   const typeCount = (t) => lots.filter((l) => typeOfLot(l) === t).length;
   const typeList = [
@@ -1347,7 +1368,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.6.3 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.7.0 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -2136,7 +2157,7 @@ async function collectFor(kind, filters) {
 
 
 /* ================================================================
- * v1.6.3 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
+ * v1.7.0 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
  * ================================================================ */
 let PRODUCT_TYPE_MAP = null;
 let AUTO_TIMER = null;
@@ -2196,7 +2217,7 @@ document.addEventListener('change', (e) => {
 });
 
 /* ================================================================
- * v1.6.3 薬剤種類管理（未分類の一括編集）
+ * v1.7.0 薬剤種類管理（未分類の一括編集）
  * ================================================================ */
 const CHEM_UI = { rows: [], showAll: false, query: '', dirty: new Map(), busy: false };
 
@@ -2690,7 +2711,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.6.3" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.7.0" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2874,7 +2895,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.6.3';
+      const version = $('#bkVersion')?.value.trim() || '1.7.0';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -3088,7 +3109,7 @@ boot();
 
 
 /* ==================================================================
- * v1.6.3 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.7.0 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
