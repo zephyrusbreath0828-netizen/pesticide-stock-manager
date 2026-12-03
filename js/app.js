@@ -4,7 +4,7 @@
 import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
-         LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY } from './config.js';
+         LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY, HAZARD_TYPES, HAZARD_TYPES_ALL } from './config.js';
 import { normalizeChemicalType, parseTypeFile, nameKey, lotKey, similarity } from './excel.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
@@ -29,7 +29,7 @@ const TITLES = {
 
 const state = { session: null, route: 'dashboard', params: {}, renderId: 0, cache: {} };
 
-const INV_LABELS = { product: '品名', lot: 'ロットID', chemical: '薬剤種類', location: '保管場所', status: '状態', level: '有効期限' };
+const INV_LABELS = { product: '品名', lot: 'ロットID', chemical: '薬剤種類', hazard: '法規区分', location: '保管場所', status: '状態', level: '有効期限' };
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -417,7 +417,7 @@ async function viewDashboard() {
 }
 
 /* ---------------------------------------------------------------- 農薬一覧 */
-const INV_FILTER_KEYS = ['product', 'lot', 'chemical', 'location', 'status', 'level'];
+const INV_FILTER_KEYS = ['product', 'lot', 'chemical', 'hazard', 'location', 'status', 'level'];
 
 /** 初期検索条件は「すべて空」を明示的に作る（画面に残る値を持ち込まない） */
 function readInventoryFilters(params = {}) {
@@ -488,6 +488,12 @@ async function viewInventory(root, params, id) {
           ${CHEMICAL_TYPES_ALL.map((t) => `<option value="${esc(t)}" ${filters.chemical === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
         </select>
       </label>
+      <label class="field"><span>法規区分</span>
+        <select name="hazard">
+          <option value="">すべて</option>
+          ${HAZARD_TYPES_ALL.map((t) => `<option value="${esc(t)}" ${filters.hazard === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+        </select>
+      </label>
       <label class="field"><span>保管場所</span><input name="location" value="${esc(filters.location)}" placeholder="第1倉庫"></label>
       <label class="field"><span>状態</span>
         <select name="status">
@@ -521,13 +527,14 @@ async function viewInventory(root, params, id) {
       : items.length ? `
         <table class="data">
           <thead>
-            <tr><th>品名</th><th>薬剤種類</th><th>ロットID</th><th>保管場所</th><th>有効期限</th><th class="ta-r">現在在庫量</th><th>状態</th></tr>
+            <tr><th>品名</th><th>薬剤種類</th><th>法規区分</th><th>ロットID</th><th>保管場所</th><th>有効期限</th><th class="ta-r">現在在庫量</th><th>状態</th></tr>
           </thead>
           <tbody>
             ${items.map((row) => `
               <tr class="is-click" data-open-lot="${esc(row.id)}">
                 <td data-label="品名"><strong>${esc(row.product_name)}</strong>${row.is_low_stock ? '<span class="chip" data-flag="low">在庫不足</span>' : ''}<span class="sub-mono">${esc(row.ingredient || '')}</span></td>
                 <td data-label="薬剤種類"><span class="chip" data-flag="low">${esc(row.chemical_type || UNCLASSIFIED)}</span></td>
+                <td data-label="法規区分">${row.hazard_type && row.hazard_type !== '未分類' ? `<span class="chip hazard-chip">${esc(row.hazard_type)}</span>` : '<span class="chem-none">未分類</span>'}</td>
                 <td data-label="ロットID" class="mono">${esc(row.lot_id)}</td>
                 <td data-label="保管場所">${esc(row.storage_location) || '—'}</td>
                 <td data-label="有効期限" class="mono"><span class="dot" data-level="${row.alert_level}"></span>${dateJP(row.expiry_date)}<span class="sub-mono">${daysCell(row.days_left)}</span></td>
@@ -670,6 +677,13 @@ async function viewRegister(root, params, id) {
             </select>
             <span class="help">防除記録・一覧の絞り込みに使います。</span>
           </label>
+          <label class="field"><span>法規区分</span>
+            <select name="hazard_type">
+              <option value="未分類" selected>未分類</option>
+              ${HAZARD_TYPES.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}
+            </select>
+            <span class="help">普通物／危険物／劇物／毒物。未設定なら「未分類」。</span>
+          </label>
           <label class="field"><span>保管場所</span>
             <input name="storage_location" maxlength="80" placeholder="例：第1倉庫 B-2棚">
           </label>
@@ -719,6 +733,7 @@ async function viewRegister(root, params, id) {
       product_name: form.product_name.value.trim(),
       ingredient: form.ingredient.value.trim(),
       chemical_type: form.chemical_type.value,
+      hazard_type: form.hazard_type.value || '未分類',
       storage_location: form.storage_location.value.trim(),
       container_type: form.container_type.value.trim(),
       arrival_date: form.arrival_date.value,
@@ -1116,13 +1131,14 @@ async function viewSprayForm(root, params, id) {
             return `<option value="${esc(l.id)}" ${row.pesticide_id === l.id ? 'selected' : ''}
               data-product="${esc(l.product_name)}" data-lot="${esc(l.lot_id)}"
               data-stock="${stockKgOf(l)}" data-type="${esc(typeOfLot(l))}"
-              data-std="${stdOfLot(l)}"
+              data-hazard="${esc(l.hazard_type || '未分類')}" data-std="${stdOfLot(l)}"
             >${esc(l.product_name)}（${esc(l.lot_id)}）</option>`;
           }).join('')}
         </select>
         <span class="cand-note" data-cand></span>
       </td>
       <td class="mono readonly-cell" data-lot-no>${esc(lot ? lot.lot_id : '—')}</td>
+      <td class="readonly-cell" data-hazard>${lot ? esc(lot.hazard_type || '未分類') : '—'}</td>
       <td class="num readonly-cell" data-stock>
         ${lot ? `${num(stockKgOf(lot) * DOSE_FACTOR, 1)} <span class="muted">${LOT_STOCK_UNIT}</span><span class="sub-mono">${num(stockKgOf(lot), 3)} kg</span>` : '—'}
       </td>
@@ -1180,7 +1196,7 @@ async function viewSprayForm(root, params, id) {
         <table class="data spray-table">
           <thead>
             <tr>
-              <th>#</th><th>薬剤種類</th><th>使用薬剤</th><th>ロット番号</th>
+              <th>#</th><th>薬剤種類</th><th>使用薬剤</th><th>ロット番号</th><th>法規区分</th>
               <th class="ta-r">現在残量</th><th>指定倍率</th><th>実使用倍率</th><th>使用回数</th>
               <th class="ta-r">投入薬量</th>
             </tr>
@@ -1239,6 +1255,8 @@ async function viewSprayForm(root, params, id) {
   const syncRow = (tr) => {
     const lot = lotOfRow(tr);
     tr.querySelector('[data-lot-no]').textContent = lot ? lot.lot_id : '—';
+    const hzCell = tr.querySelector('[data-hazard]');
+    if (hzCell) hzCell.textContent = lot ? (lot.hazard_type || '未分類') : '—';
     const stockCell = tr.querySelector('[data-stock]');
     if (lot) {
       const kg = stockKgOf(lot);
@@ -1923,6 +1941,7 @@ const COLUMNS = {
   master: [
     { label: '品名', value: 'product_name' },
     { label: '薬剤種類', value: 'chemical_type' },
+    { label: '法規区分', value: 'hazard_type' },
     { label: 'ロットID', value: 'lot_id' },
     { label: '成分／濃度', value: 'ingredient' },
     { label: '保管場所', value: 'storage_location' },
@@ -2014,11 +2033,19 @@ async function autofillChemicalType(nameInput) {
   const map = await productTypeMap();
   const hit = map.get(name)
     || [...map.entries()].find(([k]) => nameKey(k) === nameKey(name))?.[1];
-  if (hit && CHEMICAL_TYPES.includes(hit)) {
-    sel.value = hit;
+  if (!hit) return;
+  const hz = form.querySelector('select[name="hazard_type"]');
+  if (hit.chemical_type && CHEMICAL_TYPES.includes(hit.chemical_type)
+      && (!sel.value || sel.dataset.autofill === '1')) {
+    sel.value = hit.chemical_type;
     sel.dataset.autofill = '1';
-    console.log('[autofill] 自動設定', { name, chemical_type: hit });
   }
+  if (hz && hit.hazard_type && HAZARD_TYPES_ALL.includes(hit.hazard_type)
+      && (!hz.value || hz.value === '未分類' || hz.dataset.autofill === '1')) {
+    hz.value = hit.hazard_type;
+    hz.dataset.autofill = '1';
+  }
+  console.log('[autofill] 自動設定', { name, chemical_type: hit.chemical_type, hazard_type: hit.hazard_type });
 }
 
 document.addEventListener('input', (e) => {
@@ -2047,27 +2074,31 @@ async function viewChemicalTypes(root, params, id) {
   let rows = [];
   let err = null;
   try {
-    rows = CHEM_UI.showAll
-      ? await db.fetchInventory({})                       // 全件（マスター編集）
-      : await db.fetchUnclassified();                     // 未分類のみ
+    rows = await db.fetchInventory({});
   } catch (e) { err = e; }
   if (id !== state.renderId) return;
 
+  const unset = (r) => !r.chemical_type || r.chemical_type === UNCLASSIFIED
+    || !r.hazard_type || r.hazard_type === UNCLASSIFIED;
+  const base = CHEM_UI.showAll ? rows : rows.filter(unset);
   const q = CHEM_UI.query.trim();
-  const list = q ? rows.filter((r) => String(r.product_name || '').includes(q)) : rows;
+  const list = q ? base.filter((r) => String(r.product_name || '').includes(q)) : base;
   CHEM_UI.rows = list;
   CHEM_UI.dirty = new Map();
 
-  console.log('[chemical] 表示件数', list.length, '/ 未分類', rows.filter((r) => !r.chemical_type || r.chemical_type === '未分類').length);
+  const nChem = rows.filter((r) => !r.chemical_type || r.chemical_type === UNCLASSIFIED).length;
+  const nHaz = rows.filter((r) => !r.hazard_type || r.hazard_type === UNCLASSIFIED).length;
+  console.log('[chemical] 未設定', { chemical_type: nChem, hazard_type: nHaz, 表示: list.length });
 
   root.innerHTML = `
     <div class="page-head">
       <div>
-        <h2>薬剤種類管理</h2>
-        <p class="count-line">${err ? '<b class="is-error">取得できませんでした</b>' : `対象 <b>${list.length}</b> 件${CHEM_UI.showAll ? '（全件）' : '（未分類のみ）'}`}</p>
+        <h2>分類未設定一覧</h2>
+        <p class="count-line">${err ? '<b class="is-error">取得できませんでした</b>'
+          : `表示 <b>${list.length}</b> 件 ／ 薬剤種類が未設定 <b>${nChem}</b> 件 ／ 法規区分が未設定 <b class="${nHaz ? 'is-error' : ''}">${nHaz}</b> 件`}</p>
       </div>
       <div class="spacer"></div>
-      <button class="btn btn-sm btn-ghost" type="button" id="chemToggle">${CHEM_UI.showAll ? '未分類のみ表示' : '全件を表示'}</button>
+      <button class="btn btn-sm btn-ghost" type="button" id="chemToggle">${CHEM_UI.showAll ? '未設定のみ表示' : '全件を表示'}</button>
       <button class="btn btn-primary" type="button" id="chemSave" disabled>まとめて保存</button>
     </div>
 
@@ -2083,7 +2114,9 @@ async function viewChemicalTypes(root, params, id) {
       <table class="data chem-table">
         <thead><tr>
           <th class="ta-c" style="width:40px"></th>
-          <th>品名</th><th>ロットID</th><th>現在の種類</th><th>変更後の種類</th>
+          <th>品名</th><th>ロットID</th>
+          <th>薬剤種類（現在）</th><th>薬剤種類（変更後）</th>
+          <th>法規区分（現在）</th><th>法規区分（変更後）</th>
         </tr></thead>
         <tbody>
           ${list.map((r) => `
@@ -2092,64 +2125,71 @@ async function viewChemicalTypes(root, params, id) {
               <td>${esc(r.product_name)}</td>
               <td class="mono">${esc(r.lot_id)}</td>
               <td>${r.chemical_type && r.chemical_type !== '未分類'
-                ? `<span class="chip chem-chip">${esc(r.chemical_type)}</span>`
-                : '<span class="chem-none">未分類</span>'}</td>
+                ? `<span class="chip chem-chip">${esc(r.chemical_type)}</span>` : '<span class="chem-none">未分類</span>'}</td>
               <td>
-                <select class="chem-select" data-id="${esc(r.id)}" data-before="${esc(r.chemical_type || '')}">
-                  <option value="">— 選択 —</option>
+                <select class="chem-select chem-sel-chem" data-id="${esc(r.id)}" data-before="${esc(r.chemical_type || '')}">
+                  <option value="">— 変更しない —</option>
                   ${CHEMICAL_TYPES.map((t) => `<option value="${esc(t)}" ${r.chemical_type === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
                   ${CHEMICAL_TYPE_LEGACY.includes(r.chemical_type) ? `<option value="${esc(r.chemical_type)}" selected>${esc(r.chemical_type)}（旧）</option>` : ''}
                 </select>
               </td>
-            </tr>`).join('') || '<tr><td colspan="5" class="empty">対象の農薬はありません。</td></tr>'}
+              <td>${r.hazard_type && r.hazard_type !== '未分類'
+                ? `<span class="chip hazard-chip">${esc(r.hazard_type)}</span>` : '<span class="chem-none">未分類</span>'}</td>
+              <td>
+                <select class="chem-select chem-sel-haz" data-id="${esc(r.id)}" data-before="${esc(r.hazard_type || '')}">
+                  <option value="">— 変更しない —</option>
+                  ${HAZARD_TYPES.map((t) => `<option value="${esc(t)}" ${r.hazard_type === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+                </select>
+              </td>
+            </tr>`).join('') || '<tr><td colspan="7" class="empty">未設定の農薬はありません。</td></tr>'}
         </tbody>
       </table>
     </div>
-
-    <p class="hint">変更した行だけが保存されます。更新するのは <b>chemical_type</b> だけで、在庫量・状態・使用履歴・防除記録には触れません。</p>`}
+    <p class="hint">変更した項目だけを保存します。更新するのは <b>chemical_type と hazard_type</b> だけで、在庫量・状態・使用履歴・防除記録には触れません。</p>`}
   `;
-
   if (err) return;
 
-  const $root = root;
-  $root.querySelector('#chemQuery').addEventListener('change', (e) => { CHEM_UI.query = e.target.value; route(); });
-  $root.querySelector('#chemToggle').addEventListener('click', () => { CHEM_UI.showAll = !CHEM_UI.showAll; route(); });
-  $root.querySelector('#chemAll').addEventListener('change', (e) => {
-    $root.querySelectorAll('.chem-pick').forEach((c) => { c.checked = e.target.checked; });
+  const $r = root;
+  $r.querySelector('#chemQuery').addEventListener('change', (e) => { CHEM_UI.query = e.target.value; route(); });
+  $r.querySelector('#chemToggle').addEventListener('click', () => { CHEM_UI.showAll = !CHEM_UI.showAll; route(); });
+  $r.querySelector('#chemAll').addEventListener('change', (e) => {
+    $r.querySelectorAll('.chem-pick').forEach((c) => { c.checked = e.target.checked; });
   });
-  $root.querySelectorAll('.chem-select').forEach((sel) => {
-    sel.addEventListener('change', () => {
-      const idv = sel.dataset.id;
-      const before = sel.dataset.before || '';
-      const val = sel.value;
-      if (val && typeKey(val) !== typeKey(before)) CHEM_UI.dirty.set(idv, val);
-      else CHEM_UI.dirty.delete(idv);
-      const n = CHEM_UI.dirty.size;
-      const btn = $root.querySelector('#chemSave');
-      btn.disabled = n === 0;
-      btn.textContent = n ? `まとめて保存（${n}件）` : 'まとめて保存';
-    });
-  });
-  $root.querySelector('#chemSave').addEventListener('click', () => saveChemicalTypes());
+
+  const markDirty = (id, field, value, before) => {
+    const cur = CHEM_UI.dirty.get(id) || {};
+    if (!value || typeKey(value) === typeKey(before)) delete cur[field];
+    else cur[field] = value;
+    if (Object.keys(cur).length) CHEM_UI.dirty.set(id, cur); else CHEM_UI.dirty.delete(id);
+    const n = CHEM_UI.dirty.size;
+    const btn = $r.querySelector('#chemSave');
+    btn.disabled = n === 0;
+    btn.textContent = n ? `まとめて保存（${n}件）` : 'まとめて保存';
+  };
+  $r.querySelectorAll('.chem-sel-chem').forEach((sel) => sel.addEventListener('change', () => {
+    markDirty(sel.dataset.id, 'chemical_type', sel.value, sel.dataset.before || '');
+  }));
+  $r.querySelectorAll('.chem-sel-haz').forEach((sel) => sel.addEventListener('change', () => {
+    markDirty(sel.dataset.id, 'hazard_type', sel.value, sel.dataset.before || '');
+  }));
+  $r.querySelector('#chemSave').addEventListener('click', () => saveChemicalTypes());
 }
 
 async function saveChemicalTypes() {
   if (CHEM_UI.busy || !CHEM_UI.dirty.size) return;
   CHEM_UI.busy = true;
   const btn = document.getElementById('chemSave');
-  const pairs = [...CHEM_UI.dirty.entries()].map(([id, chemical_type]) => ({ id, chemical_type }));
+  const pairs = [...CHEM_UI.dirty.entries()].map(([id, v]) => ({ id, ...v }));
   if (btn) { btn.disabled = true; btn.textContent = `保存中… 0/${pairs.length}`; }
-  console.log('[chemical] BEFORE 一括保存', pairs.length, '件');
+  console.log('[chemical] BEFORE 一括保存', pairs);
   try {
     const res = await db.updateChemicalTypesBulk(pairs, (done, total) => {
       if (btn) btn.textContent = `保存中… ${done}/${total}`;
     });
     console.log('[chemical] AFTER 一括保存', { ok: res.done.length, failed: res.failed.length });
-    if (res.failed.length) {
-      toast(`${res.done.length}件を保存、${res.failed.length}件が失敗しました（${res.failed[0].error}）`, 'err');
-    } else {
-      toast(`${res.done.length}件の薬剤種類を保存しました。`);
-    }
+    toast(res.failed.length
+      ? `${res.done.length}件を保存、${res.failed.length}件が失敗（${res.failed[0].error}）`
+      : `${res.done.length}件を保存しました。`, res.failed.length ? 'err' : 'ok');
     CHEM_UI.busy = false;
     route();
   } catch (err) {

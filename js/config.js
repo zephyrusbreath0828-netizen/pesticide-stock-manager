@@ -4,7 +4,7 @@
 
 /** アプリのバージョン（画面表示用） */
 export const APP_VERSION = '1.6.0';
-export const APP_BUILD = '1.6.0';
+export const APP_BUILD = '1.6.0-r2';
 
 /** 在庫不足と判定する割合（初期重量に対する現在重量）。DB 側の 0.2 と揃える。 */
 export const LOW_STOCK_RATIO = 0.2;
@@ -21,11 +21,16 @@ export const DOSE_FACTOR = 1000;
 /** 防除記録で指定できる薬剤の最大数 */
 export const MAX_SPRAY_ITEMS = 3;
 
-/** 薬剤種類の選択肢（v1.6.0） */
-export const CHEMICAL_TYPES = ['殺虫剤', '殺菌剤', '殺ダニ剤', '除草剤', '展着剤', '植調剤', 'その他'];
+/** 薬剤種類（v1.6.0 正式分類） */
+export const CHEMICAL_TYPES = ['殺虫剤', '殺菌剤', '殺ダニ剤', '殺虫殺菌剤', '除草剤',
+                               '展着剤', '植物成長調整剤', '土壌消毒剤', 'その他'];
 
-/** 旧バージョンで登録された値（表示・絞り込みの互換用。新規選択肢には出さない） */
-export const CHEMICAL_TYPE_LEGACY = ['植物成長調整剤', '混用資材'];
+/** 旧バージョンで登録された値（表示のみ。新規選択肢には出さない） */
+export const CHEMICAL_TYPE_LEGACY = ['植調剤', '混用資材'];
+
+/** 法規区分（v1.6.0 新規） */
+export const HAZARD_TYPES = ['普通物', '危険物', '劇物', '毒物'];
+export const HAZARD_TYPES_ALL = [...HAZARD_TYPES, '未分類'];
 
 /** 既存データ互換の「未分類」を含む一覧（一覧の絞り込み・表示用） */
 export const CHEMICAL_TYPES_ALL = [...CHEMICAL_TYPES, ...CHEMICAL_TYPE_LEGACY, '未分類'];

@@ -36,6 +36,7 @@ export const FIELDS = [
   { key: 'product_name',   label: '農薬名',     aliases: ['農薬名', '品名', '商品名', '製品名'], required: true },
   { key: 'ingredient',     label: '有効成分',   aliases: ['有効成分', '成分', '有効成分名'] },
   { key: 'chemical_type',  label: '薬剤種類',   aliases: ['薬剤種類', '農薬種類', '種類', '分類', '剤型分類'] },
+  { key: 'hazard_type',    label: '法規区分',   aliases: ['法規区分', '危険物区分', '劇物区分', '毒物区分', '区分'] },
   { key: 'loc1',           label: '所在①',      aliases: ['所在1', '所在'] },
   { key: 'loc2',           label: '所在②',      aliases: ['所在2'] },
   { key: 'loc3',           label: '所在③',      aliases: ['所在3'] },
@@ -50,21 +51,24 @@ export const LABELS = Object.fromEntries(FIELDS.map((f) => [f.key, f.label]));
 
 /* ------------------------------------------------------------------ 薬剤種類 */
 /** 選択値に無い表記ゆれを吸収する。空欄・不明は「未分類」（取込エラーにしない） */
-export const CHEMICAL_TYPE_VALUES = ['殺虫剤', '殺菌剤', '殺ダニ剤', '除草剤', '展着剤',
-  '植調剤', 'その他', '植物成長調整剤', '混用資材', '未分類'];
+export const CHEMICAL_TYPE_VALUES = ['殺虫剤', '殺菌剤', '殺ダニ剤', '殺虫殺菌剤', '除草剤', '展着剤',
+  '植物成長調整剤', '土壌消毒剤', 'その他', '未分類'];
+
+/** 法規区分の選択肢 */
+export const HAZARD_VALUES = ['普通物', '危険物', '劇物', '毒物', '未分類'];
 
 export function normalizeChemicalType(value) {
   const t = norm(value);
   if (!t) return '未分類';
   if (CHEMICAL_TYPE_VALUES.includes(t)) return t;
-  if (/殺虫殺菌|殺菌殺虫/.test(t)) return '殺虫剤';
+  if (/殺虫殺菌|殺菌殺虫/.test(t)) return '殺虫殺菌剤';
   if (/殺ダニ|ダニ/.test(t)) return '殺ダニ剤';
   if (/殺虫/.test(t)) return '殺虫剤';
   if (/殺菌|抗菌|ボルドー/.test(t)) return '殺菌剤';
   if (/除草/.test(t)) return '除草剤';
   if (/展着|展延|浸透/.test(t)) return '展着剤';
-  if (/植調/.test(t)) return '植調剤';
-  if (/成長調整|植物ホルモン|調整剤/.test(t)) return '植調剤';
+  if (/植調|成長調整|植物ホルモン|調整剤/.test(t)) return '植物成長調整剤';
+  if (/土壌|くん蒸|燻蒸/.test(t)) return '土壌消毒剤';
   if (/混用|資材/.test(t)) return '混用資材';
   if (/その他|他/.test(t)) return 'その他';
   return '未分類';
@@ -116,6 +120,18 @@ export function similarity(a, b) {
   ga.forEach((n, g) => { total += n; inter += Math.min(n, gb.get(g) || 0); });
   gb.forEach((n) => { total += n; });
   return total ? (2 * inter) / total : 0;
+}
+
+/** 法規区分の表記ゆれを吸収する（空欄・不明は「未分類」） */
+export function normalizeHazardType(value) {
+  const t = norm(value);
+  if (!t) return '未分類';
+  if (HAZARD_VALUES.includes(t)) return t;
+  if (/普通|普通物/.test(t)) return '普通物';
+  if (/危険/.test(t)) return '危険物';
+  if (/劇物|劇/.test(t)) return '劇物';
+  if (/毒物|毒/.test(t)) return '毒物';
+  return '未分類';
 }
 
 /* ------------------------------------------------------------------ 正規化 */
@@ -291,6 +307,7 @@ export function parseSheet(XLSX, workbook) {
         product_name: productName,
         ingredient: text('ingredient'),
         chemical_type: normalizeChemicalType(text('chemical_type')),
+        hazard_type: normalizeHazardType(text('hazard_type')),
         storage_location: location,
         container_type: text('container_type'),
         arrival_date: arrival || '',
@@ -335,6 +352,7 @@ export function toPayload(records) {
     product_name: r.data.product_name,
     ingredient: r.data.ingredient,
     chemical_type: r.data.chemical_type || '未分類',
+    hazard_type: r.data.hazard_type || '未分類',
     storage_location: r.data.storage_location,
     container_type: r.data.container_type,
     arrival_date: r.data.arrival_date,

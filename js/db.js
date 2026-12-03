@@ -135,7 +135,7 @@ export async function fetchDashboard() {
  * 農薬一覧の取得条件を組み立てる。
  * 「空文字は条件にしない」ことをここで保証する（初期表示で 0 件になる事故を防ぐ）。
  */
-function inventoryQuery({ product = '', lot = '', location = '', status = '', level = '', chemical = '' } = {}) {
+function inventoryQuery({ product = '', lot = '', location = '', status = '', level = '', chemical = '', hazard = '' } = {}) {
   let query = supabase.from('v_inventory').select('*', { count: 'exact' });
   const p = String(product || '').trim();
   const l = String(lot || '').trim();
@@ -149,6 +149,8 @@ function inventoryQuery({ product = '', lot = '', location = '', status = '', le
   if (st) query = query.eq('status', st);
   const chem = String(chemical || '').trim();
   if (chem) query = query.eq('chemical_type', chem);
+  const hz = String(hazard || '').trim();
+  if (hz) query = query.eq('hazard_type', hz);
   if (lv === 'expired') query = query.lt('days_left', 0);
   else if (lv === 'd30') query = query.gte('days_left', 0).lte('days_left', 30);
   else if (lv === 'd90') query = query.gte('days_left', 0).lte('days_left', 90);
@@ -743,8 +745,8 @@ export async function updateChemicalType(id, chemicalType) {
 /** chemical_type が「未分類」の行（ロット単位）を取得する。 */
 export async function fetchUnclassified() {
   const { data, error } = await supabase.from('pesticide_master')
-    .select('id, lot_id, product_name, chemical_type')
-    .or('chemical_type.is.null,chemical_type.eq.未分類')
+    .select('id, lot_id, product_name, chemical_type, hazard_type')
+    .or('chemical_type.is.null,chemical_type.eq.未分類,hazard_type.is.null,hazard_type.eq.未分類')
     .order('product_name', { ascending: true })
     .limit(2000);
   if (error) throw new Error(toMessage(error));
@@ -752,18 +754,21 @@ export async function fetchUnclassified() {
 }
 
 /* ------------------------------------------ v1.6.0 薬剤種類管理 */
-/** 品名 → 薬剤種類 の対応表（自動補完用。未分類は含めない）。 */
+/** 品名 → { chemical_type, hazard_type } の対応表（自動補完用）。 */
 export async function fetchProductTypeMap() {
   const { data, error } = await supabase.from('pesticide_master')
-    .select('product_name, chemical_type')
-    .not('chemical_type', 'is', null)
-    .neq('chemical_type', '未分類')
+    .select('product_name, chemical_type, hazard_type')
     .limit(5000);
   if (error) throw new Error(toMessage(error));
   const map = new Map();
   for (const r of data || []) {
     const k = String(r.product_name || '').trim();
-    if (k && !map.has(k)) map.set(k, r.chemical_type);
+    if (!k) continue;
+    const prev = map.get(k) || {};
+    map.set(k, {
+      chemical_type: prev.chemical_type || (r.chemical_type && r.chemical_type !== '未分類' ? r.chemical_type : ''),
+      hazard_type: prev.hazard_type || (r.hazard_type && r.hazard_type !== '未分類' ? r.hazard_type : ''),
+    });
   }
   return map;
 }
@@ -779,8 +784,11 @@ export async function updateChemicalTypesBulk(pairs, onProgress) {
   for (let i = 0; i < pairs.length; i += CHUNK) {
     const chunk = pairs.slice(i, i + CHUNK);
     const results = await Promise.all(chunk.map(async (p) => {
+      const payload = {};
+      if (p.chemical_type) payload.chemical_type = p.chemical_type;
+      if (p.hazard_type) payload.hazard_type = p.hazard_type;
       const { error } = await supabase.from('pesticide_master')
-        .update({ chemical_type: p.chemical_type })
+        .update(payload)
         .eq('id', p.id);
       return error ? { ...p, error: toMessage(error) } : { ...p, ok: true };
     }));
