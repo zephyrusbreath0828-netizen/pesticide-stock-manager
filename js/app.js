@@ -1,5 +1,5 @@
 /**
- * 農薬在庫管理システム v1.6.1 — 画面ロジック
+ * 農薬在庫管理システム v1.6.2 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
@@ -602,7 +602,7 @@ async function viewInventory(root, params, id) {
 }
 
 
-/* ------------------------------------------ v1.6.1 詳細情報 */
+/* ------------------------------------------ v1.6.2 詳細情報 */
 const DETAIL_ROWS = [
   ['所在事業所', 'business_office'],
   ['購入者', 'purchaser'],
@@ -658,7 +658,7 @@ function detailBlocks(lot) {
 }
 
 
-/* ------------------------------------------ v1.6.1 詳細編集 */
+/* ------------------------------------------ v1.6.2 詳細編集 */
 const EDIT_FIELDS = [
   ['business_office', '所在事業所'], ['purchaser', '購入者'],
   ['container_volume', '容器記載容量'], ['inventory_date', '棚卸年月日', 'date'],
@@ -1341,7 +1341,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.6.1 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.6.2 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -2129,7 +2129,7 @@ async function collectFor(kind, filters) {
 
 
 /* ================================================================
- * v1.6.1 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
+ * v1.6.2 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
  * ================================================================ */
 let PRODUCT_TYPE_MAP = null;
 let AUTO_TIMER = null;
@@ -2189,7 +2189,7 @@ document.addEventListener('change', (e) => {
 });
 
 /* ================================================================
- * v1.6.1 薬剤種類管理（未分類の一括編集）
+ * v1.6.2 薬剤種類管理（未分類の一括編集）
  * ================================================================ */
 const CHEM_UI = { rows: [], showAll: false, query: '', dirty: new Map(), busy: false };
 
@@ -2683,7 +2683,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.6.1" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.6.2" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2867,7 +2867,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.6.1';
+      const version = $('#bkVersion')?.value.trim() || '1.6.2';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -3081,7 +3081,7 @@ boot();
 
 
 /* ==================================================================
- * v1.6.1 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.6.2 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
