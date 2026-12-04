@@ -2,15 +2,21 @@
  * アプリの設定値（接続情報は js/env.js に同梱しています）
  */
 
-/** 保管場所の選択肢（v1.7.3） */
+/** 保管場所の選択肢（v1.7.4） */
+/** 散布場所の選択肢（v1.7.4） */
+export const SPRAY_FIELDS = ['木沢', '神山'];
+
+/** 対象作物の選択肢（v1.7.4） */
+export const TARGET_CROPS = ['アッケシソウ', 'いちご', 'きのこ', 'トマト'];
+
 export const STORAGE_LOCATIONS = ['神山', '木沢'];
 
 /** アクセスを許可するメールドメイン（このドメイン以外は登録・ログイン不可） */
 export const ALLOWED_EMAIL_DOMAIN = 'setolas.co.jp';
 
 /** アプリのバージョン（画面表示用） */
-export const APP_VERSION = '1.7.3';
-export const APP_BUILD = '1.7.3';
+export const APP_VERSION = '1.7.4';
+export const APP_BUILD = '1.7.4';
 
 /** 在庫不足と判定する割合（購入時重量に対する現在在庫）。DB 側の 0.3 と揃える。 */
 export const LOW_STOCK_RATIO = 0.3;
@@ -29,14 +35,14 @@ export const DOSE_FACTOR = 1000;
 /** 防除記録で指定できる薬剤の最大数 */
 export const MAX_SPRAY_ITEMS = 3;
 
-/** 薬剤種類（v1.7.3 正式分類） */
+/** 薬剤種類（v1.7.4 正式分類） */
 export const CHEMICAL_TYPES = ['殺虫剤', '殺菌剤', '殺ダニ剤', '殺虫殺菌剤', '除草剤',
                                '展着剤', '植物成長調整剤', '土壌消毒剤', 'その他'];
 
 /** 旧バージョンで登録された値（表示のみ。新規選択肢には出さない） */
 export const CHEMICAL_TYPE_LEGACY = ['植調剤', '混用資材'];
 
-/** 法規区分（v1.7.3 新規） */
+/** 法規区分（v1.7.4 新規） */
 export const HAZARD_TYPES = ['普通物', '危険物', '劇物', '毒物'];
 export const HAZARD_TYPES_ALL = [...HAZARD_TYPES, '未分類'];
 

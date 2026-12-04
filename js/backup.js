@@ -1,5 +1,5 @@
 /**
- * 自動バックアップ・復旧（v1.7.3）
+ * 自動バックアップ・復旧（v1.7.4）
  *
  * 第一保存先: Supabase（backup_history テーブル／DB関数で生成）
  * 第二保存先: ブラウザのローカルストレージ
@@ -179,7 +179,7 @@ export async function downloadBackupExcel(payload, name) {
     ], rows: usage },
     { name: '防除記録', columns: [
       { label: '記録番号', value: 'record_no' }, { label: '散布日', value: 'spray_date' },
-      { label: '散布場所', value: 'field_name' }, { label: 'ハウス名', value: 'house_name' },
+      { label: '散布場所', value: 'field_name' }, { label: '対象作物', value: (r) => r.target_crop || r.house_name || '' },
       { label: '作業者', value: 'worker' }, { label: '確認者', value: 'checker' },
       { label: '散布液総量(L)', value: (r) => num(r.total_spray_volume_l), type: 'number' },
       { label: '備考', value: 'remarks' },

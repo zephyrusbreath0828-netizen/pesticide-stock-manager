@@ -1,11 +1,11 @@
 /**
- * 農薬在庫管理システム v1.7.3 — 画面ロジック
+ * 農薬在庫管理システム v1.7.4 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
          LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY, HAZARD_TYPES, HAZARD_TYPES_ALL,
-         ALLOWED_EMAIL_DOMAIN, STORAGE_LOCATIONS } from './config.js';
+         ALLOWED_EMAIL_DOMAIN, STORAGE_LOCATIONS, SPRAY_FIELDS, TARGET_CROPS } from './config.js';
 import { normalizeChemicalType, parseTypeFile, nameKey, lotKey, similarity, parseGhsFile } from './excel.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
@@ -336,7 +336,7 @@ async function viewDashboard() {
                 <a href="#/spray" data-open-spray="${esc(s.id)}">
                   <span class="feed-date">${dateJP(s.spray_date)}</span>
                   <span class="feed-main">
-                    <strong>${esc(s.field_name) || '—'}${s.house_name ? ` ${esc(s.house_name)}` : ''}</strong>
+                    <strong>${esc(s.field_name) || '—'}${cropOf(s) ? ` ${esc(cropOf(s))}` : ''}</strong>
                     <em>${esc(s.product_names || '—')}</em>
                   </span>
                   <span class="feed-meta">${num(s.total_spray_volume_l, 1)} L</span>
@@ -629,7 +629,7 @@ async function viewInventory(root, params, id) {
 }
 
 
-/* ------------------------------------------ v1.7.3 詳細情報 */
+/* ------------------------------------------ v1.7.4 詳細情報 */
 const DETAIL_ROWS = [
   ['所在事業所', 'business_office'],
   ['購入者', 'purchaser'],
@@ -651,7 +651,7 @@ const DETAIL_ROWS = [
   ['事推', 'jisui'],
 ];
 /**
- * GHSラベル（v1.7.3）Excel P〜X列と画像の対応
+ * GHSラベル（v1.7.4）Excel P〜X列と画像の対応
  *   P 炎 / Q 炎上の炎 / R 爆発 / S 腐食性 / T ガスボンベ
  *   U どくろ / V 感嘆符 / W 環境 / X 健康有害性
  * 画像は assets/ghs/ に配置（CSP img-src 'self' の範囲内）
@@ -671,6 +671,14 @@ const GHS_ROWS = [
 /** GHSラベル画像の<img>を返す */
 function ghsImg(file, label, cls = '') {
   return `<img class="ghs-img ${cls}" src="./assets/ghs/${file}" alt="${esc(label)}" width="64" height="64" loading="lazy">`;
+}
+
+/**
+ * 対象作物（v1.7.4）。旧データは house_name にハウス名が入っているためそのまま表示する。
+ */
+function cropOf(rec) {
+  if (!rec) return '';
+  return String(rec.target_crop || '').trim() || String(rec.house_name || '').trim() || '';
 }
 
 function detailValue(lot, key) {
@@ -719,7 +727,7 @@ function detailBlocks(lot) {
 }
 
 
-/* ------------------------------------------ v1.7.3 詳細編集 */
+/* ------------------------------------------ v1.7.4 詳細編集 */
 const EDIT_FIELDS = [
   ['business_office', '所在事業所'], ['purchaser', '購入者'],
   ['container_volume', '容器記載容量'], ['inventory_date', '棚卸年月日', 'date'],
@@ -776,7 +784,7 @@ document.addEventListener('click', (e) => {
 });
 
 
-/* ------------------------------------------ v1.7.3 GHSラベル取込 */
+/* ------------------------------------------ v1.7.4 GHSラベル取込 */
 const GHSIMP = { parsed: null, match: null, busy: false };
 
 function ghsImpEl() { return document.getElementById('ghsImp'); }
@@ -1197,7 +1205,7 @@ function buildSheetDoc(record, details) {
             <th>散布場所</th><td colspan="3">${esc(record.field_name || '—')}</td>
           </tr>
           <tr>
-            <th>ハウス名</th><td>${esc(record.house_name || '—')}</td>
+            <th>対象作物</th><td>${esc(cropOf(record)) || '—'}</td>
             <th>散布液総量</th><td class="ta-r"><b>${total ? num(total, 1) : '—'} L</b></td>
           </tr>
           <tr>
@@ -1386,7 +1394,7 @@ async function viewSpray(root, params, id) {
                 <td data-label="記録番号" class="mono">${esc(r.record_no)}</td>
                 <td data-label="散布日" class="mono">${dateJP(r.spray_date)}</td>
                 <td data-label="状態">${sprayStatusChip(r.status)}</td>
-                <td data-label="散布場所">${esc(r.field_name) || '—'}${r.house_name ? `<span class="sub-mono">${esc(r.house_name)}</span>` : ''}</td>
+                <td data-label="散布場所">${esc(r.field_name) || '—'}${cropOf(r) ? `<span class="sub-mono">${esc(cropOf(r))}</span>` : ''}</td>
                 <td data-label="作業者/確認者">${esc(r.worker) || '—'}<span class="sub-mono">確認 ${esc(r.checker) || '—'}</span></td>
                 <td data-label="使用薬剤">${esc(r.product_names || '—')}<span class="sub-mono">${r.detail_count} 薬剤</span></td>
                 <td data-label="散布液量" class="num">${num(r.total_spray_volume_l, 1)} L</td>
@@ -1436,7 +1444,9 @@ async function viewSprayForm(root, params, id) {
     '/ フィルタ後件数:', cand.afterFilter, '/ lot:', cand.lotParam || '(なし)');
   if (cand.error) console.error('[spray] 候補の取得エラー:', cand.errorRaw || cand.error);
 
-  const lots = cand.rows;
+  // 農薬名の昇順（同じ名前はロット番号順）
+  const lots = cand.rows.slice().sort((a, b) => String(a.product_name || '').localeCompare(String(b.product_name || ''), 'ja')
+    || String(a.lot_id || '').localeCompare(String(b.lot_id || ''), 'ja'));
   const today = db.todayJst();
   const autoLot = cand.lotFromUrl ? cand.lotFromUrl.id : '';
   const dilutionOf = (name) => dilutions.find((d) => d.product_name === name) || null;
@@ -1444,7 +1454,7 @@ async function viewSprayForm(root, params, id) {
   const typeOfLot = (lot) => lot.chemical_type
     || dilutionOf(lot.product_name)?.chemical_type
     || UNCLASSIFIED;
-  // v1.7.3: 在庫に存在する種類だけに絞らず、正式分類すべてを選べるようにする
+  // v1.7.4: 在庫に存在する種類だけに絞らず、正式分類すべてを選べるようにする
   const typeOptions = Array.from(new Set(lots.map(typeOfLot).filter(Boolean))).sort();
   const typeCount = (t) => lots.filter((l) => typeOfLot(l) === t).length;
   const typeList = [
@@ -1477,6 +1487,12 @@ async function viewSprayForm(root, params, id) {
   }
 
   const usedTypes = Array.from(new Set(lots.map((l) => typeOfLot(l)).filter(Boolean)));
+
+  // 散布場所・対象作物の選択肢（既存値が候補外ならその値も残す）
+  const curField = String(editing?.record.field_name || '');
+  const fieldOptions = curField && !SPRAY_FIELDS.includes(curField) ? [curField, ...SPRAY_FIELDS] : [...SPRAY_FIELDS];
+  const curCrop = cropOf(editing?.record);
+  const cropOptions = curCrop && !TARGET_CROPS.includes(curCrop) ? [curCrop, ...TARGET_CROPS] : [...TARGET_CROPS];
 
   const rowHtml = (row, index) => {
     const lot = lots.find((l) => l.id === row.pesticide_id) || null;
@@ -1541,10 +1557,16 @@ async function viewSprayForm(root, params, id) {
           <span class="help" id="statusNote">${esc(SPRAY_STATUS_NOTE[curStatus] || '')}</span>
         </label>
         <label class="field"><span>散布場所<span class="req">必須</span></span>
-          <input name="field_name" required maxlength="80" value="${esc(editing?.record.field_name || '')}" placeholder="例：第1ほ場">
+          <select name="field_name" required>
+            <option value="">— 選択 —</option>
+            ${fieldOptions.map((f) => `<option value="${esc(f)}" ${curField === f ? 'selected' : ''}>${esc(f)}</option>`).join('')}
+          </select>
         </label>
-        <label class="field"><span>ハウス名</span>
-          <input name="house_name" maxlength="80" value="${esc(editing?.record.house_name || '')}" placeholder="例：ハウスA">
+        <label class="field"><span>対象作物</span>
+          <select name="target_crop">
+            <option value="">— 選択 —</option>
+            ${cropOptions.map((c) => `<option value="${esc(c)}" ${curCrop === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+          </select>
         </label>
         <label class="field"><span>散布液総量（L）<span class="req">必須</span></span>
           <input type="number" name="total_spray_volume_l" required min="0.01" step="any" value="${editing ? editing.record.total_spray_volume_l : ''}" placeholder="例：300">
@@ -1592,7 +1614,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.7.3 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.7.4 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -1621,10 +1643,10 @@ async function viewSprayForm(root, params, id) {
   /** 行のロット番号・現在残量・指定倍率を自動入力 */
   const syncRow = (tr) => {
     const lot = lotOfRow(tr);
-    tr.querySelector('[data-lot-no]').textContent = lot ? lot.lot_id : '—';
-    const hzCell = tr.querySelector('[data-hazard]');
+    tr.querySelector('td[data-lot-no]').textContent = lot ? lot.lot_id : '—';
+    const hzCell = tr.querySelector('td[data-hazard]');
     if (hzCell) hzCell.textContent = lot ? (lot.hazard_type || '未分類') : '—';
-    const stockCell = tr.querySelector('[data-stock]');
+    const stockCell = tr.querySelector('td[data-stock]');
     if (lot) {
       const kg = stockKgOf(lot);
       stockCell.innerHTML = `${num(kg * DOSE_FACTOR, 1)} <span class="muted">${LOT_STOCK_UNIT}</span>`
@@ -1670,7 +1692,7 @@ async function viewSprayForm(root, params, id) {
     rows().forEach((tr) => {
       const act = Number(tr.querySelector('.drug-act').value);
       const cell = tr.querySelector('[data-dose]');
-      const stockCell = tr.querySelector('[data-stock]');
+      const stockCell = tr.querySelector('td[data-stock]');
       const lot = lotOfRow(tr);
       tr.classList.remove('is-short');
       stockCell.classList.remove('is-short-cell');
@@ -1793,7 +1815,8 @@ async function viewSprayForm(root, params, id) {
         record_no: editing ? editing.record.record_no : '',
         spray_date: form.spray_date.value || todayISO(),
         field_name: form.field_name.value.trim(),
-        house_name: form.house_name.value.trim(),
+        target_crop: form.target_crop ? form.target_crop.value.trim() : '',
+        house_name: editing ? (editing.record.house_name || '') : '',
         worker: form.worker.value.trim(),
         checker: form.checker.value.trim(),
         total_spray_volume_l: Number(form.total_spray_volume_l.value) || 0,
@@ -1858,7 +1881,8 @@ async function viewSprayForm(root, params, id) {
       id: editing ? editing.record.id : null,
       spray_date: form.spray_date.value,
       field_name: form.field_name.value.trim(),
-      house_name: form.house_name.value.trim(),
+      target_crop: form.target_crop ? form.target_crop.value.trim() : '',
+      house_name: editing ? (editing.record.house_name || '') : '',
       worker: form.worker.value.trim(),
       checker: form.checker.value.trim(),
       total_spray_volume_l: total,
@@ -1928,7 +1952,7 @@ function sheetHtml(record, details) {
         <div><span>記録番号</span><b class="mono">${esc(record.record_no)}</b></div>
         <div><span>散布日</span><b>${dateJP(record.spray_date)}</b></div>
         <div><span>散布場所</span><b>${esc(record.field_name) || '—'}</b></div>
-        <div><span>ハウス名</span><b>${esc(record.house_name) || '—'}</b></div>
+        <div><span>対象作物</span><b>${esc(cropOf(record)) || '—'}</b></div>
         <div><span>作業者</span><b>${esc(record.worker) || '—'}</b></div>
         <div><span>確認者</span><b>${esc(record.checker) || '—'}</b></div>
         <div><span>散布液総量</span><b>${num(record.total_spray_volume_l, 1)} L</b></div>
@@ -2353,7 +2377,7 @@ const COLUMNS = {
     { label: '記録番号', value: 'record_no' },
     { label: '散布日', value: (r) => dateJP(r.spray_date) },
     { label: '散布場所', value: 'field_name' },
-    { label: 'ハウス名', value: 'house_name' },
+    { label: '対象作物', value: (r) => cropOf(r) },
     { label: '作業者', value: 'worker' },
     { label: '確認者', value: 'checker' },
     { label: '散布液総量(L)', value: 'total_spray_volume_l', type: 'number' },
@@ -2387,7 +2411,7 @@ async function collectFor(kind, filters) {
 
 
 /* ================================================================
- * v1.7.3 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
+ * v1.7.4 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
  * ================================================================ */
 let PRODUCT_TYPE_MAP = null;
 let AUTO_TIMER = null;
@@ -2447,7 +2471,7 @@ document.addEventListener('change', (e) => {
 });
 
 /* ================================================================
- * v1.7.3 薬剤種類管理（未分類の一括編集）
+ * v1.7.4 薬剤種類管理（未分類の一括編集）
  * ================================================================ */
 const CHEM_UI = { rows: [], showAll: false, query: '', dirty: new Map(), busy: false };
 
@@ -2941,7 +2965,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.7.3" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.7.4" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -3125,7 +3149,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.7.3';
+      const version = $('#bkVersion')?.value.trim() || '1.7.4';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -3182,7 +3206,7 @@ document.addEventListener('click', async (event) => {
     const { record, details } = await db.fetchSprayRecord(printBtn.dataset.id);
     printDocument({
       title: '防除用薬剤希釈倍率計算記録書',
-      subtitle: `${record.record_no} ／ ${dateJP(record.spray_date)} ／ ${record.field_name}${record.house_name ? ` ${record.house_name}` : ''}`,
+      subtitle: `${record.record_no} ／ ${dateJP(record.spray_date)} ／ ${record.field_name}${cropOf(record) ? ` ${cropOf(record)}` : ''}`,
       html: sheetHtml(record, details).replace(/^<div class="sheet">|<\/div>$/g, ''),
       landscape: true,
     });
@@ -3339,7 +3363,7 @@ boot();
 
 
 /* ==================================================================
- * v1.7.3 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.7.4 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
