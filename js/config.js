@@ -2,11 +2,11 @@
  * アプリの設定値（接続情報は js/env.js に同梱しています）
  */
 
-/** 保管場所の選択肢（v1.7.4） */
-/** 散布場所の選択肢（v1.7.4） */
+/** 保管場所の選択肢（v1.7.5） */
+/** 散布場所の選択肢（v1.7.5） */
 export const SPRAY_FIELDS = ['木沢', '神山'];
 
-/** 対象作物の選択肢（v1.7.4） */
+/** 対象作物の選択肢（v1.7.5） */
 export const TARGET_CROPS = ['アッケシソウ', 'いちご', 'きのこ', 'トマト'];
 
 export const STORAGE_LOCATIONS = ['神山', '木沢'];
@@ -15,8 +15,8 @@ export const STORAGE_LOCATIONS = ['神山', '木沢'];
 export const ALLOWED_EMAIL_DOMAIN = 'setolas.co.jp';
 
 /** アプリのバージョン（画面表示用） */
-export const APP_VERSION = '1.7.4';
-export const APP_BUILD = '1.7.4';
+export const APP_VERSION = '1.7.5';
+export const APP_BUILD = '1.7.5';
 
 /** 在庫不足と判定する割合（購入時重量に対する現在在庫）。DB 側の 0.3 と揃える。 */
 export const LOW_STOCK_RATIO = 0.3;
@@ -32,17 +32,47 @@ export const WEIGHT_UNIT = 'kg（=L）';
 /** 投入薬量の表示単位に換算する係数（kg/L → mL/g は ×1000）。 */
 export const DOSE_FACTOR = 1000;
 
+/** 単位の正規化（Excel の ml / ｍｌ / ℓ / ｇ 等を吸収） */
+export function normalizeUnit(raw) {
+  const t = String(raw === null || raw === undefined ? '' : raw).normalize('NFKC')
+    .replace(/[\s.．]/g, '').toLowerCase();
+  if (!t) return '';
+  if (t === 'ml' || t === '㎖' || t === 'cc') return 'mL';
+  if (t === 'l' || t === 'ℓ' || t === 'liter' || t === 'litre') return 'L';
+  if (t === 'kg') return 'kg';
+  if (t === 'g' || t === 'gram' || t === 'gr') return 'g';
+  if (t === 't') return 't';
+  return String(raw).trim().normalize('NFKC');
+}
+
+/**
+ * 在庫量の表示単位。容器記載の単位が mL/L なら mL、g/kg なら g。
+ * 単位が未登録の既存データは剤型（乳剤・フロアブル等）から推定する。
+ */
+export function stockUnitOf(containerUnit, productName = '') {
+  const u = normalizeUnit(containerUnit);
+  if (u === 'mL' || u === 'L') return 'mL';
+  if (u === 'g' || u === 'kg' || u === 't') return 'g';
+  return /乳剤|フロアブル|液剤|ゾル|エアゾール|エマルジョン|油剤|サスペンション/.test(String(productName || ''))
+    ? 'mL' : 'g';
+}
+
+/** kg換算の在庫量 → 表示単位の値（g/mL は ×1000） */
+export function stockValue(kg) {
+  return Number(kg || 0) * DOSE_FACTOR;
+}
+
 /** 防除記録で指定できる薬剤の最大数 */
 export const MAX_SPRAY_ITEMS = 3;
 
-/** 薬剤種類（v1.7.4 正式分類） */
+/** 薬剤種類（v1.7.5 正式分類） */
 export const CHEMICAL_TYPES = ['殺虫剤', '殺菌剤', '殺ダニ剤', '殺虫殺菌剤', '除草剤',
                                '展着剤', '植物成長調整剤', '土壌消毒剤', 'その他'];
 
 /** 旧バージョンで登録された値（表示のみ。新規選択肢には出さない） */
 export const CHEMICAL_TYPE_LEGACY = ['植調剤', '混用資材'];
 
-/** 法規区分（v1.7.4 新規） */
+/** 法規区分（v1.7.5 新規） */
 export const HAZARD_TYPES = ['普通物', '危険物', '劇物', '毒物'];
 export const HAZARD_TYPES_ALL = [...HAZARD_TYPES, '未分類'];
 

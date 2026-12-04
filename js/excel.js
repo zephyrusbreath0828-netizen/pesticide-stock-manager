@@ -7,6 +7,8 @@
  * 依存: assets/vendor/xlsx.full.min.js（SheetJS CE 0.20.3 / Apache-2.0）
  */
 
+import { normalizeUnit } from './config.js';
+
 export const SHEET_NAME = '農薬リスト';
 export const HEADER_ROW = 4;
 export const DATA_START_ROW = 5;
@@ -103,7 +105,7 @@ export function normalizeChemicalType(value) {
 }
 
 
-/* ------------------------------------------ v1.7.4 照合キー（正規化） */
+/* ------------------------------------------ v1.7.5 照合キー（正規化） */
 /**
  * 農薬名の照合キー。
  * 前後空白除去 → 全角/半角統一(NFKC) → 全空白(全角含む)・改行・タブ除去 →
@@ -302,6 +304,12 @@ export function parseSheet(XLSX, workbook) {
       const v = pick(key);
       return v === null || v === undefined ? '' : String(v).trim();
     };
+    // 容器記載重量/容量の右隣に単位（g / ml / L 等）が入っている
+    const unitOf = (key) => {
+      if (cols[key] === undefined) return '';
+      const u = normalizeUnit(row[cols[key] + 1]);
+      return ['mL', 'L', 'g', 'kg', 't'].includes(u) ? u : '';
+    };
 
     if (!productName) errors.push('農薬名が空です');
     else if (productName.length > 120) errors.push('農薬名が120文字を超えています');
@@ -338,6 +346,7 @@ export function parseSheet(XLSX, workbook) {
         hazard_type: normalizeHazardType(text('hazard_type')),
         business_office: text('business_office'),
         container_volume: toNumber(text('container_volume')),
+        container_unit: unitOf('container_volume'),
         inventory_date: toISODate(text('inventory_date'), XLSX) || null,
         purchaser: text('purchaser'),
         registration_no: text('registration_no'),
@@ -410,6 +419,7 @@ export function toPayload(records) {
     hazard_type: r.data.hazard_type || '未分類',
     business_office: r.data.business_office || '',
     container_volume: r.data.container_volume,
+    container_unit: r.data.container_unit || '',
     inventory_date: r.data.inventory_date,
     purchaser: r.data.purchaser || '',
     registration_no: r.data.registration_no || '',
@@ -444,7 +454,7 @@ export function toPayload(records) {
   }));
 }
 
-/* ------------------------------------------ v1.7.4 GHSラベル取込 */
+/* ------------------------------------------ v1.7.5 GHSラベル取込 */
 export const GHS_FIELDS = [
   { key: 'ghs_flame',       label: '炎',        aliases: ['炎'] },
   { key: 'ghs_flame_over',  label: '炎上の炎',  aliases: ['炎上の炎'] },
@@ -559,9 +569,9 @@ export function buildTemplate(XLSX) {
 
 
 /* ==================================================================
- * v1.7.4 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
+ * v1.7.5 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
  * ================================================================== */
-// v1.7.4: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
+// v1.7.5: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
 const TYPE_HEADERS = ['所在②', '所在2', '所在（2）', '所在(2)', '所在Ⅱ', '所在B'];
 const STORAGE_HEADERS = [];
 const LOT_HEADERS = ['ロットID', 'ロット', 'ロット番号', 'LOTID', 'LOT'];

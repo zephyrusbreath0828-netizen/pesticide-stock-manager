@@ -1,11 +1,12 @@
 /**
- * 農薬在庫管理システム v1.7.4 — 画面ロジック
+ * 農薬在庫管理システム v1.7.5 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
          LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY, HAZARD_TYPES, HAZARD_TYPES_ALL,
          ALLOWED_EMAIL_DOMAIN, STORAGE_LOCATIONS, SPRAY_FIELDS, TARGET_CROPS } from './config.js';
+import { stockUnitOf, stockValue } from './config.js';
 import { normalizeChemicalType, parseTypeFile, nameKey, lotKey, similarity, parseGhsFile } from './excel.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
@@ -565,7 +566,7 @@ async function viewInventory(root, params, id) {
                 <td data-label="ロットID" class="mono">${esc(row.lot_id)}</td>
                 <td data-label="保管場所"><span class="chip loc-chip">${esc(row.storage_location) || '—'}</span></td>
                 <td data-label="有効期限" class="mono"><span class="dot" data-level="${row.alert_level}"></span>${dateJP(row.expiry_date)}<span class="sub-mono">${daysCell(row.days_left)}</span></td>
-                <td data-label="現在在庫量" class="num">${num(row.current_weight)}<span class="muted"> / ${num(row.initial_weight)}</span></td>
+                <td data-label="現在在庫量" class="num">${num(stockValue(row.current_weight), 1)} <span class="muted">${stockUnitOf(row.container_unit, row.product_name)}</span><span class="sub-mono">/ ${num(stockValue(row.initial_weight), 1)}</span></td>
                 <td data-label="状態">${statusChip(row.status)}</td>
               </tr>`).join('')}
           </tbody>
@@ -629,7 +630,7 @@ async function viewInventory(root, params, id) {
 }
 
 
-/* ------------------------------------------ v1.7.4 詳細情報 */
+/* ------------------------------------------ v1.7.5 詳細情報 */
 const DETAIL_ROWS = [
   ['所在事業所', 'business_office'],
   ['購入者', 'purchaser'],
@@ -651,7 +652,7 @@ const DETAIL_ROWS = [
   ['事推', 'jisui'],
 ];
 /**
- * GHSラベル（v1.7.4）Excel P〜X列と画像の対応
+ * GHSラベル（v1.7.5）Excel P〜X列と画像の対応
  *   P 炎 / Q 炎上の炎 / R 爆発 / S 腐食性 / T ガスボンベ
  *   U どくろ / V 感嘆符 / W 環境 / X 健康有害性
  * 画像は assets/ghs/ に配置（CSP img-src 'self' の範囲内）
@@ -674,7 +675,7 @@ function ghsImg(file, label, cls = '') {
 }
 
 /**
- * 対象作物（v1.7.4）。旧データは house_name にハウス名が入っているためそのまま表示する。
+ * 対象作物（v1.7.5）。旧データは house_name にハウス名が入っているためそのまま表示する。
  */
 function cropOf(rec) {
   if (!rec) return '';
@@ -727,7 +728,7 @@ function detailBlocks(lot) {
 }
 
 
-/* ------------------------------------------ v1.7.4 詳細編集 */
+/* ------------------------------------------ v1.7.5 詳細編集 */
 const EDIT_FIELDS = [
   ['business_office', '所在事業所'], ['purchaser', '購入者'],
   ['container_volume', '容器記載容量'], ['inventory_date', '棚卸年月日', 'date'],
@@ -784,7 +785,7 @@ document.addEventListener('click', (e) => {
 });
 
 
-/* ------------------------------------------ v1.7.4 GHSラベル取込 */
+/* ------------------------------------------ v1.7.5 GHSラベル取込 */
 const GHSIMP = { parsed: null, match: null, busy: false };
 
 function ghsImpEl() { return document.getElementById('ghsImp'); }
@@ -970,8 +971,8 @@ async function openLot(lotId) {
       <div><span>保管容器</span><b>${esc(lot.container_type) || '—'}</b></div>
       <div><span>入荷年月日</span><b>${dateJP(lot.arrival_date)}</b></div>
       <div><span>有効期限</span><b>${dateJP(lot.expiry_date)}（${daysCell(lot.days_left)}）</b></div>
-      <div><span>入荷重量</span><b>${num(lot.initial_weight)} ${WEIGHT_UNIT}</b></div>
-      <div><span>現在在庫量</span><b>${num(lot.current_weight)} ${WEIGHT_UNIT}</b></div>
+      <div><span>入荷重量</span><b>${num(stockValue(lot.initial_weight), 1)} ${stockUnitOf(lot.container_unit, lot.product_name)}<span class="muted">（${num(lot.initial_weight)} kg）</span></b></div>
+      <div><span>現在在庫量</span><b>${num(stockValue(lot.current_weight), 1)} ${stockUnitOf(lot.container_unit, lot.product_name)}<span class="muted">（${num(lot.current_weight)} kg）</span></b></div>
     </div>
 
     ${detailBlocks(lot)}
@@ -1168,7 +1169,7 @@ function buildSheetDoc(record, details) {
         <td class="ta-r"><b>${act ? num(act, 0) : '—'}</b></td>
         <td class="ta-c">${esc(String(d.usage_count || 1))}</td>
         <td class="ta-c">${esc(d.chemical_type || '—')}</td>
-        <td class="ta-r"><b>${dose ? num(dose, 1) : '—'}</b></td>
+        <td class="ta-r"><b>${dose ? num(dose, 1) : '—'}</b>${dose && d.unit ? ` <span class="ta-unit">${esc(d.unit)}</span>` : ''}</td>
       </tr>`;
   }).join('');
 
@@ -1454,7 +1455,7 @@ async function viewSprayForm(root, params, id) {
   const typeOfLot = (lot) => lot.chemical_type
     || dilutionOf(lot.product_name)?.chemical_type
     || UNCLASSIFIED;
-  // v1.7.4: 在庫に存在する種類だけに絞らず、正式分類すべてを選べるようにする
+  // v1.7.5: 在庫に存在する種類だけに絞らず、正式分類すべてを選べるようにする
   const typeOptions = Array.from(new Set(lots.map(typeOfLot).filter(Boolean))).sort();
   const typeCount = (t) => lots.filter((l) => typeOfLot(l) === t).length;
   const typeList = [
@@ -1463,6 +1464,8 @@ async function viewSprayForm(root, params, id) {
     ...(typeOptions.includes(UNCLASSIFIED) ? [UNCLASSIFIED] : []),
   ].filter((t, i, a) => a.indexOf(t) === i);
   const stdOfLot = (lot) => dilutionOf(lot.product_name)?.standard_dilution_min || '';
+  // 薬剤ごとの表示単位（g / mL）
+  const unitOfLot = (lot) => stockUnitOf(lot?.container_unit, lot?.product_name);
   const curStatus = editing?.record.status || '下書き';
   const isDone = curStatus === '作業完了';
 
@@ -1523,7 +1526,7 @@ async function viewSprayForm(root, params, id) {
       <td class="mono readonly-cell" data-lot-no>${esc(lot ? lot.lot_id : '—')}</td>
       <td class="readonly-cell" data-hazard>${lot ? esc(lot.hazard_type || '未分類') : '—'}</td>
       <td class="num readonly-cell" data-stock>
-        ${lot ? `${num(stockKgOf(lot) * DOSE_FACTOR, 1)} <span class="muted">${LOT_STOCK_UNIT}</span><span class="sub-mono">${num(stockKgOf(lot), 3)} kg</span>` : '—'}
+        ${lot ? `${num(stockValue(stockKgOf(lot)), 1)} <span class="muted">${unitOfLot(lot)}</span><span class="sub-mono">${num(stockKgOf(lot), 3)} kg換算</span>` : '—'}
       </td>
       <td><input type="number" class="drug-std" name="standard_${index + 1}" min="0" step="any" placeholder="600〜1000" value="${row.standard_dilution ?? ''}"></td>
       <td><input type="number" class="drug-act" name="actual_${index + 1}" min="1" step="any" placeholder="例：1000" value="${row.actual_dilution ?? ''}"></td>
@@ -1614,7 +1617,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.7.4 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.7.5 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -1649,8 +1652,8 @@ async function viewSprayForm(root, params, id) {
     const stockCell = tr.querySelector('td[data-stock]');
     if (lot) {
       const kg = stockKgOf(lot);
-      stockCell.innerHTML = `${num(kg * DOSE_FACTOR, 1)} <span class="muted">${LOT_STOCK_UNIT}</span>`
-        + `<span class="sub-mono">${num(kg, 3)} kg</span>`;
+      stockCell.innerHTML = `${num(stockValue(kg), 1)} <span class="muted">${unitOfLot(lot)}</span>`
+        + `<span class="sub-mono">${num(kg, 3)} kg換算</span>`;
     } else {
       stockCell.textContent = '—';
     }
@@ -1696,6 +1699,8 @@ async function viewSprayForm(root, params, id) {
       const lot = lotOfRow(tr);
       tr.classList.remove('is-short');
       stockCell.classList.remove('is-short-cell');
+      // 前回の「残量不足」表示を消してから再判定する（残量内に戻したら消える）
+      stockCell.querySelectorAll('.short-tag, .short-detail').forEach((el) => el.remove());
 
       if (!total || !act || !lot) {
         cell.textContent = '—';
@@ -1707,8 +1712,9 @@ async function viewSprayForm(root, params, id) {
 
       const usedMl = (total / act) * DOSE_FACTOR;
       const stockMl = stockKgOf(lot) * DOSE_FACTOR;
-      cell.innerHTML = `${num(usedMl, 1)} <span class="muted">mL/g</span>`
-        + `<span class="sub-mono">${num(total / act, 3)} kg</span>`;
+      const u = unitOfLot(lot);
+      cell.innerHTML = `${num(usedMl, 1)} <span class="muted">${u}</span>`
+        + `<span class="sub-mono">${num(total / act, 3)} kg換算</span>`;
 
       if (usedMl > stockMl + 0.05) {
         shortageCount += 1;
@@ -1718,7 +1724,7 @@ async function viewSprayForm(root, params, id) {
         stockCell.insertAdjacentHTML('beforeend', `
           <span class="short-tag">残量不足</span>
           <span class="short-detail">必要量 ${num(usedMl, 1)} ／ 在庫量 ${num(stockMl, 1)} ／ 不足 ${num(lack, 1)}</span>`);
-        notes.push(`${lot.product_name}（${lot.lot_id}）：必要 ${num(usedMl, 1)} / 在庫 ${num(stockMl, 1)} / 不足 ${num(lack, 1)} mL`);
+        notes.push(`${lot.product_name}（${lot.lot_id}）：必要 ${num(usedMl, 1)} / 在庫 ${num(stockMl, 1)} / 不足 ${num(lack, 1)} ${unitOfLot(lot)}`);
       }
     });
 
@@ -1807,6 +1813,7 @@ async function viewSprayForm(root, params, id) {
         chemical_type: form[`type_${i}`].value || '',
         used_weight: act > 0 && total > 0 ? total / act : 0,
         stock_kg: lot ? stockKgOf(lot) : 0,
+        unit: lot ? unitOfLot(lot) : '',
       });
     }
     return {
@@ -2411,7 +2418,7 @@ async function collectFor(kind, filters) {
 
 
 /* ================================================================
- * v1.7.4 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
+ * v1.7.5 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
  * ================================================================ */
 let PRODUCT_TYPE_MAP = null;
 let AUTO_TIMER = null;
@@ -2471,7 +2478,7 @@ document.addEventListener('change', (e) => {
 });
 
 /* ================================================================
- * v1.7.4 薬剤種類管理（未分類の一括編集）
+ * v1.7.5 薬剤種類管理（未分類の一括編集）
  * ================================================================ */
 const CHEM_UI = { rows: [], showAll: false, query: '', dirty: new Map(), busy: false };
 
@@ -2965,7 +2972,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.7.4" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.7.5" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -3149,7 +3156,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.7.4';
+      const version = $('#bkVersion')?.value.trim() || '1.7.5';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -3363,7 +3370,7 @@ boot();
 
 
 /* ==================================================================
- * v1.7.4 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.7.5 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
