@@ -403,6 +403,32 @@ export async function fetchSprayRecords({ from = '', to = '', worker = '', field
   return rows(query);
 }
 
+/**
+ * 防除記録を保管場所（神山／木沢）で絞り込む。
+ * 防除記録そのものに保管場所は無いため、明細のロット → pesticide_master で判定する。
+ */
+export async function filterSprayRecordsByLocation(records, location) {
+  if (!location) return records;
+  const ids = [...new Set((records || []).map((r) => r.id).filter(Boolean))];
+  if (!ids.length) return [];
+  const hit = new Set();
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200);
+    const { data, error } = await supabase.from('spray_record_details')
+      .select('record_id, pesticide_id').in('record_id', chunk);
+    if (error) throw new Error(toMessage(error));
+    const pids = [...new Set((data || []).map((d) => d.pesticide_id).filter(Boolean))];
+    if (!pids.length) continue;
+    const { data: lots, error: e2 } = await supabase.from('pesticide_master')
+      .select('id, storage_location').in('id', pids);
+    if (e2) throw new Error(toMessage(e2));
+    const allowed = new Set((lots || []).filter((l) => l.storage_location === location).map((l) => l.id));
+    (data || []).forEach((d) => { if (allowed.has(d.pesticide_id)) hit.add(d.record_id); });
+  }
+  console.log('[spray] 保管場所フィルタ', location, '→', hit.size, '/', records.length);
+  return records.filter((r) => hit.has(r.id));
+}
+
 /** 防除記録の状態を変更する（作業完了でのみ在庫が動く） */
 export async function setSprayStatus(id, status) {
   return unwrap(await supabase.rpc('set_spray_status', { p_id: id, p_status: status }));
@@ -550,7 +576,7 @@ export async function createPesticidesBulk(list) {
 }
 
 
-/* ------------------------------------------ v1.7.1 v_inventory 診断 */
+/* ------------------------------------------ v1.7.3 v_inventory 診断 */
 /**
  * 農薬一覧ビューに chemical_type があるかを確認する（読み取りのみ）。
  * 無い場合は SQL（sql/v_inventory_v1.5.4.sql）の実行が必要。
@@ -567,7 +593,7 @@ export async function probeInventoryView() {
   };
 }
 
-/* ------------------------------------------ v1.7.1 DBオブジェクト診断 */
+/* ------------------------------------------ v1.7.3 DBオブジェクト診断 */
 /** 薬剤種類更新機能が実際に使う DB オブジェクト（これ以外は使いません）。 */
 export const TYPE_IMPORT_OBJECTS = [
   { kind: 'table', name: 'pesticide_master', note: 'SELECT(id,lot_id,product_name,chemical_type) / UPDATE(chemical_type)' },
@@ -663,7 +689,7 @@ export async function diagnoseDb(scope = 'all') {
   return { items, lines, ng, unknown, ok: ng.length === 0 };
 }
 
-/* ------------------------------------------ v1.7.1 薬剤種類の一括更新 */
+/* ------------------------------------------ v1.7.3 薬剤種類の一括更新 */
 /**
  * 薬剤種類更新の前提を「読み取りのみ」で点検する。
  * 判定に使うのは chemical_type 列の有無だけ。バージョンは参考表示。
@@ -804,7 +830,7 @@ export async function fetchUnclassified() {
   return data || [];
 }
 
-/* ------------------------------------------ v1.7.1 薬剤種類管理 */
+/* ------------------------------------------ v1.7.3 薬剤種類管理 */
 /** 品名 → { chemical_type, hazard_type } の対応表（自動補完用）。 */
 export async function fetchProductTypeMap() {
   const { data, error } = await supabase.from('pesticide_master')

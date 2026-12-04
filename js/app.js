@@ -1,11 +1,11 @@
 /**
- * 農薬在庫管理システム v1.7.1 — 画面ロジック
+ * 農薬在庫管理システム v1.7.3 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
          LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY, HAZARD_TYPES, HAZARD_TYPES_ALL,
-         ALLOWED_EMAIL_DOMAIN } from './config.js';
+         ALLOWED_EMAIL_DOMAIN, STORAGE_LOCATIONS } from './config.js';
 import { normalizeChemicalType, parseTypeFile, nameKey, lotKey, similarity, parseGhsFile } from './excel.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
@@ -516,7 +516,12 @@ async function viewInventory(root, params, id) {
           ${HAZARD_TYPES_ALL.map((t) => `<option value="${esc(t)}" ${filters.hazard === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
         </select>
       </label>
-      <label class="field"><span>保管場所</span><input name="location" value="${esc(filters.location)}" placeholder="第1倉庫"></label>
+      <label class="field"><span>保管場所</span>
+        <select name="location">
+          <option value="">すべて</option>
+          ${STORAGE_LOCATIONS.map((loc) => `<option value="${esc(loc)}" ${filters.location === loc ? 'selected' : ''}>${esc(loc)}</option>`).join('')}
+        </select>
+      </label>
       <label class="field"><span>状態</span>
         <select name="status">
           <option value="">すべて</option>
@@ -558,7 +563,7 @@ async function viewInventory(root, params, id) {
                 <td data-label="薬剤種類"><span class="chip" data-flag="low">${esc(row.chemical_type || UNCLASSIFIED)}</span></td>
                 <td data-label="法規区分">${row.hazard_type && row.hazard_type !== '未分類' ? `<span class="chip hazard-chip">${esc(row.hazard_type)}</span>` : '<span class="chem-none">未分類</span>'}</td>
                 <td data-label="ロットID" class="mono">${esc(row.lot_id)}</td>
-                <td data-label="保管場所">${esc(row.storage_location) || '—'}</td>
+                <td data-label="保管場所"><span class="chip loc-chip">${esc(row.storage_location) || '—'}</span></td>
                 <td data-label="有効期限" class="mono"><span class="dot" data-level="${row.alert_level}"></span>${dateJP(row.expiry_date)}<span class="sub-mono">${daysCell(row.days_left)}</span></td>
                 <td data-label="現在在庫量" class="num">${num(row.current_weight)}<span class="muted"> / ${num(row.initial_weight)}</span></td>
                 <td data-label="状態">${statusChip(row.status)}</td>
@@ -624,7 +629,7 @@ async function viewInventory(root, params, id) {
 }
 
 
-/* ------------------------------------------ v1.7.1 詳細情報 */
+/* ------------------------------------------ v1.7.3 詳細情報 */
 const DETAIL_ROWS = [
   ['所在事業所', 'business_office'],
   ['購入者', 'purchaser'],
@@ -645,11 +650,28 @@ const DETAIL_ROWS = [
   ['リスクアセスメント', 'risk_assessment'],
   ['事推', 'jisui'],
 ];
+/**
+ * GHSラベル（v1.7.3）Excel P〜X列と画像の対応
+ *   P 炎 / Q 炎上の炎 / R 爆発 / S 腐食性 / T ガスボンベ
+ *   U どくろ / V 感嘆符 / W 環境 / X 健康有害性
+ * 画像は assets/ghs/ に配置（CSP img-src 'self' の範囲内）
+ */
 const GHS_ROWS = [
-  ['炎', 'ghs_flame', '🔥'], ['炎上の炎', 'ghs_flame_over', '🔥'], ['爆弾の爆発', 'ghs_explosion', '💥'],
-  ['腐食性', 'ghs_corrosive', '🧪'], ['ガスボンベ', 'ghs_gas_cyl', '🛢'], ['どくろ', 'ghs_skull', '☠'],
-  ['感嘆符', 'ghs_exclamation', '⚠'], ['環境', 'ghs_environment', '🌿'], ['健康有害性', 'ghs_health', '🫁'],
+  ['炎', 'ghs_flame', 'ghs_flame.png', 'P'],
+  ['炎上の炎', 'ghs_flame_over', 'ghs_flame_over.png', 'Q'],
+  ['爆弾の爆発', 'ghs_explosion', 'ghs_explosion.png', 'R'],
+  ['腐食性', 'ghs_corrosive', 'ghs_corrosive.png', 'S'],
+  ['ガスボンベ', 'ghs_gas_cyl', 'ghs_gas_cyl.png', 'T'],
+  ['どくろ', 'ghs_skull', 'ghs_skull.png', 'U'],
+  ['感嘆符', 'ghs_exclamation', 'ghs_exclamation.png', 'V'],
+  ['環境', 'ghs_environment', 'ghs_environment.png', 'W'],
+  ['健康有害性', 'ghs_health', 'ghs_health.png', 'X'],
 ];
+
+/** GHSラベル画像の<img>を返す */
+function ghsImg(file, label, cls = '') {
+  return `<img class="ghs-img ${cls}" src="./assets/ghs/${file}" alt="${esc(label)}" width="64" height="64" loading="lazy">`;
+}
 
 function detailValue(lot, key) {
   const v = typeof key === 'function' ? key(lot) : lot[key];
@@ -662,11 +684,18 @@ function detailBlocks(lot) {
     .map(([label, key]) => `<div><span>${label}</span><b>${detailValue(lot, key)}</b></div>`)
     .join('');
   const isOn = (v) => { const t = String(v || '').normalize('NFKC').trim(); return /^[〇○◯]$/.test(t) || /^(true|有|該当)$/i.test(t); };
-  const onCount = GHS_ROWS.filter(([, key]) => isOn(lot[key])).length;
-  const ghs = GHS_ROWS.map(([label, key, ico]) => {
+  const onRows = GHS_ROWS.filter(([, key]) => isOn(lot[key]));
+  const onCount = onRows.length;
+  // 該当ラベルだけを画像で表示
+  const ghsOn = onRows.map(([label, , file, col]) => `<figure class="ghs-item" title="Excel ${col}列：${label}">
+      ${ghsImg(file, label)}
+      <figcaption>${esc(label)}<span class="ghs-col">${col}</span></figcaption>
+    </figure>`).join('');
+  // 全9区分（非該当はグレー）
+  const ghsAll = GHS_ROWS.map(([label, key, file, col]) => {
     const on = isOn(lot[key]);
     return `<span class="ghs-badge ${on ? 'is-on' : 'is-off'}" title="${label}：${on ? '該当' : '非該当'}">
-      <span class="ghs-ico">${ico}</span><span class="ghs-label">${label}</span>
+      ${ghsImg(file, label, on ? '' : 'is-muted')}<span class="ghs-label">${esc(label)}<span class="ghs-col">${col}</span></span>
       <span class="ghs-mark">${on ? '〇' : '—'}</span></span>`;
   }).join('');
   const filled = DETAIL_ROWS.filter(([, key]) => {
@@ -679,13 +708,18 @@ function detailBlocks(lot) {
     <p class="hint" style="margin:6px 0 12px">未入力の項目は Excel 取込（農薬リスト）または詳細編集から設定できます。</p>
 
     <h4 class="modal-sub">GHS ラベル（該当 ${onCount}/9）</h4>
-    <div class="ghs-grid">${ghs}</div>
-    ${onCount === 0 ? '<p class="hint" style="margin:6px 0 12px">GHSラベルが未登録です。農薬一覧の「GHSラベル取込」で Excel の P〜X列を取り込めます。</p>' : ''}
+    ${onCount
+      ? `<div class="ghs-labels">${ghsOn}</div>`
+      : '<p class="ghs-none">該当するGHSラベルはありません。<br>農薬一覧の「GHSラベル取込」で Excel の P〜X列を取り込めます。</p>'}
+    <details class="ghs-details">
+      <summary>9区分すべて表示（非該当はグレー）</summary>
+      <div class="ghs-grid">${ghsAll}</div>
+    </details>
   `;
 }
 
 
-/* ------------------------------------------ v1.7.1 詳細編集 */
+/* ------------------------------------------ v1.7.3 詳細編集 */
 const EDIT_FIELDS = [
   ['business_office', '所在事業所'], ['purchaser', '購入者'],
   ['container_volume', '容器記載容量'], ['inventory_date', '棚卸年月日', 'date'],
@@ -742,7 +776,7 @@ document.addEventListener('click', (e) => {
 });
 
 
-/* ------------------------------------------ v1.7.1 GHSラベル取込 */
+/* ------------------------------------------ v1.7.3 GHSラベル取込 */
 const GHSIMP = { parsed: null, match: null, busy: false };
 
 function ghsImpEl() { return document.getElementById('ghsImp'); }
@@ -999,7 +1033,10 @@ async function viewRegister(root, params, id) {
             <span class="help">普通物／危険物／劇物／毒物。未設定なら「未分類」。</span>
           </label>
           <label class="field"><span>保管場所</span>
-            <input name="storage_location" maxlength="80" placeholder="例：第1倉庫 B-2棚">
+            <select name="storage_location">
+              ${STORAGE_LOCATIONS.map((loc) => `<option value="${esc(loc)}">${esc(loc)}</option>`).join('')}
+            </select>
+            <span class="help">神山／木沢のいずれか。</span>
           </label>
           <label class="field"><span>保管容器</span>
             <input name="container_type" maxlength="80" placeholder="例：1L ポリ容器">
@@ -1285,9 +1322,13 @@ function openSheetPreview(record, details) {
 async function viewSpray(root, params, id) {
   const filters = {
     from: params.from || '', to: params.to || '', worker: params.worker || '',
-    field: params.field || '', status: params.status || '',
+    field: params.field || '', status: params.status || '', location: params.location || '',
   };
-  const records = await db.fetchSprayRecords(filters);
+  const allRecords = await db.fetchSprayRecords({ ...filters, location: '' });
+  // 保管場所は防除記録の明細（ロット）に紐づくため、明細から判定して絞り込む
+  const records = filters.location
+    ? await db.filterSprayRecordsByLocation(allRecords, filters.location)
+    : allRecords;
   if (id !== state.renderId) return;
 
   const counts = {};
@@ -1316,6 +1357,12 @@ async function viewSpray(root, params, id) {
       <label class="field"><span>期間（開始）</span><input type="date" name="from" value="${esc(filters.from)}"></label>
       <label class="field"><span>期間（終了）</span><input type="date" name="to" value="${esc(filters.to)}"></label>
       <label class="field"><span>作業者</span><input name="worker" value="${esc(filters.worker)}" placeholder="佐藤"></label>
+      <label class="field"><span>保管場所</span>
+        <select name="location">
+          <option value="">すべて</option>
+          ${STORAGE_LOCATIONS.map((loc) => `<option value="${esc(loc)}" ${filters.location === loc ? 'selected' : ''}>${esc(loc)}</option>`).join('')}
+        </select>
+      </label>
       <label class="field"><span>散布場所</span><input name="field" value="${esc(filters.field)}" placeholder="第1ほ場"></label>
       <label class="field"><span>状態</span>
         <select name="status">
@@ -1397,7 +1444,7 @@ async function viewSprayForm(root, params, id) {
   const typeOfLot = (lot) => lot.chemical_type
     || dilutionOf(lot.product_name)?.chemical_type
     || UNCLASSIFIED;
-  // v1.7.1: 在庫に存在する種類だけに絞らず、正式分類すべてを選べるようにする
+  // v1.7.3: 在庫に存在する種類だけに絞らず、正式分類すべてを選べるようにする
   const typeOptions = Array.from(new Set(lots.map(typeOfLot).filter(Boolean))).sort();
   const typeCount = (t) => lots.filter((l) => typeOfLot(l) === t).length;
   const typeList = [
@@ -1545,7 +1592,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.7.1 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.7.3 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -1938,6 +1985,12 @@ async function viewUsage(root, params, id) {
       <label class="field"><span>期間（終了）</span><input type="date" name="to" value="${esc(filters.to)}"></label>
       <label class="field"><span>薬剤</span><input name="product" value="${esc(filters.product)}" placeholder="ダコニール"></label>
       <label class="field"><span>作業者</span><input name="worker" value="${esc(filters.worker)}" placeholder="佐藤"></label>
+      <label class="field"><span>保管場所</span>
+        <select name="location">
+          <option value="">すべて</option>
+          ${STORAGE_LOCATIONS.map((loc) => `<option value="${esc(loc)}" ${filters.location === loc ? 'selected' : ''}>${esc(loc)}</option>`).join('')}
+        </select>
+      </label>
       <label class="field"><span>散布場所</span><input name="field" value="${esc(filters.field)}" placeholder="第1ほ場"></label>
       <div class="filter-actions">
         <button class="btn btn-sm btn-primary" type="submit">絞り込む</button>
@@ -2334,7 +2387,7 @@ async function collectFor(kind, filters) {
 
 
 /* ================================================================
- * v1.7.1 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
+ * v1.7.3 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
  * ================================================================ */
 let PRODUCT_TYPE_MAP = null;
 let AUTO_TIMER = null;
@@ -2394,7 +2447,7 @@ document.addEventListener('change', (e) => {
 });
 
 /* ================================================================
- * v1.7.1 薬剤種類管理（未分類の一括編集）
+ * v1.7.3 薬剤種類管理（未分類の一括編集）
  * ================================================================ */
 const CHEM_UI = { rows: [], showAll: false, query: '', dirty: new Map(), busy: false };
 
@@ -2888,7 +2941,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.7.1" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.7.3" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -3072,7 +3125,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.7.1';
+      const version = $('#bkVersion')?.value.trim() || '1.7.3';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -3286,7 +3339,7 @@ boot();
 
 
 /* ==================================================================
- * v1.7.1 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.7.3 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
