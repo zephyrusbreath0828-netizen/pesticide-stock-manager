@@ -550,7 +550,7 @@ export async function createPesticidesBulk(list) {
 }
 
 
-/* ------------------------------------------ v1.7.0 v_inventory 診断 */
+/* ------------------------------------------ v1.7.1 v_inventory 診断 */
 /**
  * 農薬一覧ビューに chemical_type があるかを確認する（読み取りのみ）。
  * 無い場合は SQL（sql/v_inventory_v1.5.4.sql）の実行が必要。
@@ -567,7 +567,7 @@ export async function probeInventoryView() {
   };
 }
 
-/* ------------------------------------------ v1.7.0 DBオブジェクト診断 */
+/* ------------------------------------------ v1.7.1 DBオブジェクト診断 */
 /** 薬剤種類更新機能が実際に使う DB オブジェクト（これ以外は使いません）。 */
 export const TYPE_IMPORT_OBJECTS = [
   { kind: 'table', name: 'pesticide_master', note: 'SELECT(id,lot_id,product_name,chemical_type) / UPDATE(chemical_type)' },
@@ -663,7 +663,7 @@ export async function diagnoseDb(scope = 'all') {
   return { items, lines, ng, unknown, ok: ng.length === 0 };
 }
 
-/* ------------------------------------------ v1.7.0 薬剤種類の一括更新 */
+/* ------------------------------------------ v1.7.1 薬剤種類の一括更新 */
 /**
  * 薬剤種類更新の前提を「読み取りのみ」で点検する。
  * 判定に使うのは chemical_type 列の有無だけ。バージョンは参考表示。
@@ -774,6 +774,25 @@ export async function updateChemicalType(id, chemicalType) {
 }
 
 
+/** GHS ラベルだけを一括更新する（他の列には触れない）。pairs = [{ id, marks }] */
+export async function updateGhsBulk(pairs, onProgress) {
+  const CHUNK = 10;
+  const done = [];
+  const failed = [];
+  for (let i = 0; i < pairs.length; i += CHUNK) {
+    const chunk = pairs.slice(i, i + CHUNK);
+    const results = await Promise.all(chunk.map(async (p) => {
+      const payload = {};
+      Object.entries(p.marks || {}).forEach(([k, v]) => { payload[k] = v || null; });
+      const { error } = await supabase.from('pesticide_master').update(payload).eq('id', p.id);
+      return error ? { ...p, error: toMessage(error) } : { ...p, ok: true };
+    }));
+    for (const r of results) (r.ok ? done : failed).push(r);
+    if (onProgress) onProgress(Math.min(i + CHUNK, pairs.length), pairs.length);
+  }
+  return { done, failed };
+}
+
 /** chemical_type が「未分類」の行（ロット単位）を取得する。 */
 export async function fetchUnclassified() {
   const { data, error } = await supabase.from('pesticide_master')
@@ -785,7 +804,7 @@ export async function fetchUnclassified() {
   return data || [];
 }
 
-/* ------------------------------------------ v1.7.0 薬剤種類管理 */
+/* ------------------------------------------ v1.7.1 薬剤種類管理 */
 /** 品名 → { chemical_type, hazard_type } の対応表（自動補完用）。 */
 export async function fetchProductTypeMap() {
   const { data, error } = await supabase.from('pesticide_master')

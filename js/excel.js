@@ -103,7 +103,7 @@ export function normalizeChemicalType(value) {
 }
 
 
-/* ------------------------------------------ v1.7.0 照合キー（正規化） */
+/* ------------------------------------------ v1.7.1 照合キー（正規化） */
 /**
  * 農薬名の照合キー。
  * 前後空白除去 → 全角/半角統一(NFKC) → 全空白(全角含む)・改行・タブ除去 →
@@ -444,6 +444,90 @@ export function toPayload(records) {
   }));
 }
 
+/* ------------------------------------------ v1.7.1 GHSラベル取込 */
+export const GHS_FIELDS = [
+  { key: 'ghs_flame',       label: '炎',        aliases: ['炎'] },
+  { key: 'ghs_flame_over',  label: '炎上の炎',  aliases: ['炎上の炎'] },
+  { key: 'ghs_explosion',   label: '爆弾の爆発', aliases: ['爆弾の爆発', '爆発'] },
+  { key: 'ghs_corrosive',   label: '腐食性',    aliases: ['腐食性'] },
+  { key: 'ghs_gas_cyl',     label: 'ガスボンベ', aliases: ['ガスボンベ'] },
+  { key: 'ghs_skull',       label: 'どくろ',    aliases: ['どくろ', 'ドクロ'] },
+  { key: 'ghs_exclamation', label: '感嘆符',    aliases: ['感嘆符'] },
+  { key: 'ghs_environment', label: '環境',      aliases: ['環境'] },
+  { key: 'ghs_health',      label: '健康有害性', aliases: ['健康有害性'] },
+];
+
+/** 〇 / ○ / true / 有 を '〇' に、空・ー・× を '' に正規化する */
+export function ghsMark(value) {
+  const t = String(value === null || value === undefined ? '' : value).normalize('NFKC').trim();
+  if (!t) return '';
+  if (/^(ー|-|－|×|x|X|いいえ|なし|非該当)$/.test(t)) return '';
+  if (/^[〇○◯]$/.test(t) || /^(true|有|あり|該当|yes|○)$/i.test(t)) return '〇';
+  return t.slice(0, 10);
+}
+
+/**
+ * 農薬リスト形式の Excel から GHS ラベルだけを読み取る。
+ * 見出し行（4行目）の「炎／炎上の炎／…／健康有害性」を探して列を特定する。
+ */
+export async function parseGhsFile(file) {
+  const XLSX = await loadXlsx();
+  const buffer = await file.arrayBuffer();
+  const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
+  return parseGhsSheet(XLSX, wb, file.name);
+}
+
+export function parseGhsSheet(XLSX, workbook, fileName = '') {
+  const names = (workbook.SheetNames || []).slice();
+  const sheetName = names.find((n) => norm(n) === norm(SHEET_NAME)) || names[0];
+  const matrix = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], {
+    header: 1, raw: true, blankrows: true, defval: null,
+  });
+
+  const ghsCols = {};
+  let headerRow = -1;
+  const limit = Math.min(12, matrix.length);
+  for (let r = 0; r < limit && headerRow < 0; r += 1) {
+    const hits = GHS_FIELDS.filter((f) => findColInRow(matrix[r] || [], f.aliases) >= 0);
+    if (hits.length >= 3) {
+      headerRow = r;
+      hits.forEach((f) => { ghsCols[f.key] = findColInRow(matrix[r] || [], f.aliases); });
+    }
+  }
+  if (headerRow < 0) throw new Error('GHSラベルの見出し（炎・炎上の炎・腐食性 など）が見つかりません。');
+
+  const nameCol = findCol(matrix, NAME_HEADERS);
+  if (!nameCol) throw new Error('「農薬名」の列が見つかりません。');
+
+  const records = [];
+  for (let i = headerRow + 1; i < matrix.length; i += 1) {
+    const row = matrix[i] || [];
+    const name = row[nameCol.col];
+    if (!name || !String(name).trim()) continue;
+    const marks = {};
+    let on = 0;
+    for (const f of GHS_FIELDS) {
+      const col = ghsCols[f.key];
+      const v = col === undefined ? '' : ghsMark(row[col]);
+      marks[f.key] = v;
+      if (v) on += 1;
+    }
+    records.push({ rowNo: i + 1, product_name: String(name).trim(), marks, on });
+  }
+
+  return { sheetName, headerRow: headerRow + 1, fileName,
+           columns: GHS_FIELDS.filter((f) => ghsCols[f.key] !== undefined).map((f) => ({ key: f.key, label: f.label, letter: colLetter(ghsCols[f.key]) })),
+           records, totalRows: records.length };
+}
+
+function findColInRow(cells, headers) {
+  for (let c = 0; c < cells.length; c += 1) {
+    const cell = norm(cells[c]);
+    if (cell && headers.some((h) => cell === norm(h))) return c;
+  }
+  return -1;
+}
+
 /* ------------------------------------------------------------------ テンプレート */
 export function buildTemplate(XLSX) {
   const header = ['農薬名', '有効成分', '薬剤種類', '所在①', '所在②', '所在③', '単位', '購入年月日', '有効期限', '購入時重量', '棚卸時重量'];
@@ -475,9 +559,9 @@ export function buildTemplate(XLSX) {
 
 
 /* ==================================================================
- * v1.7.0 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
+ * v1.7.1 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
  * ================================================================== */
-// v1.7.0: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
+// v1.7.1: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
 const TYPE_HEADERS = ['所在②', '所在2', '所在（2）', '所在(2)', '所在Ⅱ', '所在B'];
 const STORAGE_HEADERS = [];
 const LOT_HEADERS = ['ロットID', 'ロット', 'ロット番号', 'LOTID', 'LOT'];

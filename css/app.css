@@ -1129,3 +1129,13 @@ body.is-locked { overflow: hidden; }
 .detail-warn b { color: #8a2d10 !important; }
 .legend-stock { display: inline-block; width: 10px; height: 10px; border-radius: 3px;
   background: #c64b1b; margin-right: 6px; }
+
+.ghs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 8px; margin: 0 0 14px; }
+.ghs-badge { display: flex; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 9px;
+  border: 1px solid var(--line,#dde3e0); background: #fff; font-size: 11.5px; }
+.ghs-badge.is-on { background: #fdf6e8; border-color: #e2c98d; color: #7a5a10; font-weight: 800; }
+.ghs-badge.is-off { color: #a9b2ae; }
+.ghs-ico { font-size: 13px; }
+.ghs-label { flex: 1; }
+.ghs-mark { font-variant-numeric: tabular-nums; }
+.ghs-badge.is-on .ghs-mark { color: #b8860b; font-size: 14px; }

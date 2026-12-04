@@ -1,12 +1,12 @@
 /**
- * 農薬在庫管理システム v1.7.0 — 画面ロジック
+ * 農薬在庫管理システム v1.7.1 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
          LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY, HAZARD_TYPES, HAZARD_TYPES_ALL,
          ALLOWED_EMAIL_DOMAIN } from './config.js';
-import { normalizeChemicalType, parseTypeFile, nameKey, lotKey, similarity } from './excel.js';
+import { normalizeChemicalType, parseTypeFile, nameKey, lotKey, similarity, parseGhsFile } from './excel.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
 
@@ -496,6 +496,7 @@ async function viewInventory(root, params, id) {
       </div>
       <div class="spacer"></div>
       <button class="btn" type="button" data-type-import>種類を更新</button>
+      <button class="btn" type="button" data-ghs-import>GHSラベル取込</button>
       <button class="btn" type="button" data-action="import">Excel取込</button>
       <a class="btn btn-primary" href="#/register">農薬を登録</a>
     </div>
@@ -623,7 +624,7 @@ async function viewInventory(root, params, id) {
 }
 
 
-/* ------------------------------------------ v1.7.0 詳細情報 */
+/* ------------------------------------------ v1.7.1 詳細情報 */
 const DETAIL_ROWS = [
   ['所在事業所', 'business_office'],
   ['購入者', 'purchaser'],
@@ -645,9 +646,9 @@ const DETAIL_ROWS = [
   ['事推', 'jisui'],
 ];
 const GHS_ROWS = [
-  ['🔥 炎', 'ghs_flame'], ['🔥 炎上の炎', 'ghs_flame_over'], ['💥 爆発', 'ghs_explosion'],
-  ['🧪 腐食性', 'ghs_corrosive'], ['🛢 ガスボンベ', 'ghs_gas_cyl'], ['☠ どくろ', 'ghs_skull'],
-  ['⚠ 感嘆符', 'ghs_exclamation'], ['🌿 環境', 'ghs_environment'], ['🫁 健康有害性', 'ghs_health'],
+  ['炎', 'ghs_flame', '🔥'], ['炎上の炎', 'ghs_flame_over', '🔥'], ['爆弾の爆発', 'ghs_explosion', '💥'],
+  ['腐食性', 'ghs_corrosive', '🧪'], ['ガスボンベ', 'ghs_gas_cyl', '🛢'], ['どくろ', 'ghs_skull', '☠'],
+  ['感嘆符', 'ghs_exclamation', '⚠'], ['環境', 'ghs_environment', '🌿'], ['健康有害性', 'ghs_health', '🫁'],
 ];
 
 function detailValue(lot, key) {
@@ -660,10 +661,14 @@ function detailBlocks(lot) {
   const kv = DETAIL_ROWS
     .map(([label, key]) => `<div><span>${label}</span><b>${detailValue(lot, key)}</b></div>`)
     .join('');
-  const ghs = GHS_ROWS
-    .filter(([, key]) => String(lot[key] || '').trim() && String(lot[key]).trim() !== 'ー' && String(lot[key]).trim() !== '-')
-    .map(([label, key]) => `<span class="chip ghs-chip" title="${esc(label)}：${esc(lot[key])}">${label} ${esc(lot[key])}</span>`)
-    .join('');
+  const isOn = (v) => { const t = String(v || '').normalize('NFKC').trim(); return /^[〇○◯]$/.test(t) || /^(true|有|該当)$/i.test(t); };
+  const onCount = GHS_ROWS.filter(([, key]) => isOn(lot[key])).length;
+  const ghs = GHS_ROWS.map(([label, key, ico]) => {
+    const on = isOn(lot[key]);
+    return `<span class="ghs-badge ${on ? 'is-on' : 'is-off'}" title="${label}：${on ? '該当' : '非該当'}">
+      <span class="ghs-ico">${ico}</span><span class="ghs-label">${label}</span>
+      <span class="ghs-mark">${on ? '〇' : '—'}</span></span>`;
+  }).join('');
   const filled = DETAIL_ROWS.filter(([, key]) => {
     const v = typeof key === 'function' ? key(lot) : lot[key];
     return v && String(v).trim() !== '' && String(v).trim() !== '—';
@@ -673,13 +678,14 @@ function detailBlocks(lot) {
     <div class="kv-grid detail-grid">${kv}</div>
     <p class="hint" style="margin:6px 0 12px">未入力の項目は Excel 取込（農薬リスト）または詳細編集から設定できます。</p>
 
-    <h4 class="modal-sub">GHS ラベル</h4>
-    <div class="ghs-row">${ghs || '<span class="muted">該当なし</span>'}</div>
+    <h4 class="modal-sub">GHS ラベル（該当 ${onCount}/9）</h4>
+    <div class="ghs-grid">${ghs}</div>
+    ${onCount === 0 ? '<p class="hint" style="margin:6px 0 12px">GHSラベルが未登録です。農薬一覧の「GHSラベル取込」で Excel の P〜X列を取り込めます。</p>' : ''}
   `;
 }
 
 
-/* ------------------------------------------ v1.7.0 詳細編集 */
+/* ------------------------------------------ v1.7.1 詳細編集 */
 const EDIT_FIELDS = [
   ['business_office', '所在事業所'], ['purchaser', '購入者'],
   ['container_volume', '容器記載容量'], ['inventory_date', '棚卸年月日', 'date'],
@@ -733,6 +739,177 @@ async function openDetailEditor(id) {
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-action="edit-detail"]');
   if (btn) { e.preventDefault(); openDetailEditor(btn.dataset.id); }
+});
+
+
+/* ------------------------------------------ v1.7.1 GHSラベル取込 */
+const GHSIMP = { parsed: null, match: null, busy: false };
+
+function ghsImpEl() { return document.getElementById('ghsImp'); }
+function ghsImpBody() { const el = ghsImpEl(); return el ? el.querySelector('#ghsImpBody') : null; }
+
+function openGhsImport() {
+  let el = ghsImpEl();
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'ghsImp';
+    el.className = 'typeimp';
+    el.hidden = true;
+    el.innerHTML = `
+      <div class="typeimp-card" role="dialog" aria-modal="true" aria-label="GHSラベルの取込">
+        <div class="typeimp-head">
+          <strong>GHSラベルを Excel から取り込む</strong>
+          <span class="typeimp-build">ビルド ${esc(APP_BUILD)}</span>
+          <span class="spacer"></span>
+          <button class="btn btn-sm btn-ghost" type="button" data-ghsimp-close>閉じる</button>
+        </div>
+        <div class="typeimp-body" id="ghsImpBody"></div>
+      </div>`;
+    el.addEventListener('click', (e) => {
+      if (e.target === el || e.target.closest('[data-ghsimp-close]')) { closeGhsImport(); return; }
+      if (e.target.closest('#ghsImpAgain')) { GHSIMP.parsed = null; renderGhsPick(); return; }
+      if (e.target.closest('#ghsImpRun')) { runGhsImport(); }
+    });
+    el.addEventListener('change', (e) => {
+      const input = e.target.closest('#ghsImpFile');
+      if (!input || !input.files || !input.files[0]) return;
+      handleGhsFile(input.files[0]);
+    });
+    document.body.appendChild(el);
+  }
+  el.hidden = false;
+  if (!GHSIMP.parsed) renderGhsPick();
+}
+
+function closeGhsImport() {
+  const el = ghsImpEl();
+  if (!el) return;
+  el.hidden = true;
+  GHSIMP.parsed = null;
+  GHSIMP.match = null;
+}
+
+function renderGhsPick(message = '') {
+  const body = ghsImpBody();
+  if (!body) return;
+  body.innerHTML = `
+    <p class="typeimp-lead">Excel「農薬リスト」の <b>P〜X列（GHSラベル）</b> を読み取り、<b>農薬名が一致する農薬</b>へ反映します。</p>
+    <ul class="typeimp-rules">
+      <li>更新するのは <b>GHSラベル9区分だけ</b>です（在庫量・状態・薬剤種類・法規区分は変更しません）。</li>
+      <li>照合は <b>農薬名</b>（前後空白・全角半角・括弧・容量単位を無視）。</li>
+      <li>〇／○／有 を「該当」、空欄・ー・× を「非該当」として保存します。</li>
+    </ul>
+    ${message ? `<p class="form-error">${esc(message)}</p>` : ''}
+    <div class="typeimp-actions">
+      <label class="btn btn-primary" for="ghsImpFile">Excelファイルを選択</label>
+      <input type="file" id="ghsImpFile" accept=".xlsx,.xls" hidden>
+    </div>`;
+}
+
+async function handleGhsFile(file) {
+  if (GHSIMP.busy) return;
+  if (!/\.(xlsx|xls)$/i.test(file.name)) { renderGhsPick('Excel ファイル（.xlsx / .xls）を選択してください。'); return; }
+  const body = ghsImpBody();
+  body.innerHTML = '<div class="empty">GHSラベルを読み取っています…</div>';
+  try {
+    const parsed = await parseGhsFile(file);
+    GHSIMP.parsed = parsed;
+    console.log('[ghs] 取得列', parsed.columns.map((c) => `${c.letter}:${c.label}`).join(' | '),
+      '/ 行数', parsed.totalRows, '/ 見出し行', parsed.headerRow);
+    await renderGhsPreview();
+  } catch (err) {
+    renderGhsPick(err.message);
+  }
+}
+
+async function renderGhsPreview() {
+  const parsed = GHSIMP.parsed;
+  const body = ghsImpBody();
+  body.innerHTML = '<div class="empty">登録済みの農薬と照合しています…</div>';
+  let lots = [];
+  try { lots = await db.fetchAllLotsForTypeImport(); } catch (err) { renderGhsPick(err.message); return; }
+
+  const byName = new Map();
+  for (const l of lots) {
+    const k = nameKey(l.product_name);
+    if (!k) continue;
+    if (!byName.has(k)) byName.set(k, []);
+    byName.get(k).push(l);
+  }
+  const plan = [];
+  const unmatched = [];
+  for (const r of parsed.records) {
+    const hit = byName.get(nameKey(r.product_name));
+    if (hit && hit.length) hit.forEach((l) => plan.push({ id: l.id, lot: l.lot_id, name: l.product_name, marks: r.marks }));
+    else unmatched.push(r);
+  }
+  GHSIMP.match = { plan, unmatched };
+  console.log('[ghs] 照合', { matched: plan.length, unmatched: unmatched.length, rows: parsed.records.length });
+
+  const sample = plan.slice(0, 10).map((p) => {
+    const on = Object.entries(p.marks).filter(([, v]) => v).map(([k]) => GHS_LABELS[k]).filter(Boolean);
+    return `<tr><td>${esc(p.name)}</td><td class="mono">${esc(p.lot)}</td><td>${on.length ? on.map((x) => `<span class="chip ghs-chip">${esc(x)}</span>`).join(' ') : '<span class="muted">該当なし</span>'}</td></tr>`;
+  }).join('');
+
+  body.innerHTML = `
+    <div class="typeimp-sum">
+      <div><span>読込行</span><strong>${parsed.totalRows}<em>行</em></strong></div>
+      <div><span>更新対象</span><strong class="is-ok">${plan.length}<em>件</em></strong></div>
+      <div><span>未一致</span><strong class="${unmatched.length ? 'is-error' : ''}">${unmatched.length}<em>件</em></strong></div>
+    </div>
+    <p class="typeimp-note">
+      シート：${esc(parsed.sheetName)} ／ 見出し行：${parsed.headerRow}行目 ／ 取得列：${parsed.columns.map((c) => `${c.letter}列（${c.label}）`).join('・')}
+    </p>
+    <div class="typeimp-cols">
+      <p class="typeimp-cols-h">反映内容（先頭10件）</p>
+      <div class="typeimp-cols-scroll">
+        <table class="data"><thead><tr><th>農薬名</th><th>ロットID</th><th>該当ラベル</th></tr></thead><tbody>${sample}</tbody></table>
+      </div>
+    </div>
+    <p class="form-error" id="ghsImpErr" hidden></p>
+    <div class="typeimp-actions">
+      <button class="btn btn-primary" type="button" id="ghsImpRun">GHSラベルを反映する</button>
+      <button class="btn btn-ghost" type="button" id="ghsImpAgain">別のファイルを選ぶ</button>
+    </div>`;
+}
+
+const GHS_LABELS = { ghs_flame: '炎', ghs_flame_over: '炎上の炎', ghs_explosion: '爆発', ghs_corrosive: '腐食性',
+  ghs_gas_cyl: 'ガスボンベ', ghs_skull: 'どくろ', ghs_exclamation: '感嘆符', ghs_environment: '環境', ghs_health: '健康有害性' };
+
+async function runGhsImport() {
+  if (GHSIMP.busy || !GHSIMP.match) return;
+  GHSIMP.busy = true;
+  const body = ghsImpBody();
+  const btn = body.querySelector('#ghsImpRun');
+  if (btn) { btn.disabled = true; btn.textContent = '反映しています…'; }
+  try {
+    console.log('[ghs] BEFORE 反映', GHSIMP.match.plan.length, '件');
+    const res = await db.updateGhsBulk(GHSIMP.match.plan, (done, total) => {
+      if (btn) btn.textContent = `反映しています… ${done}/${total}`;
+    });
+    console.log('[ghs] AFTER 反映', { ok: res.done.length, failed: res.failed.length });
+    GHSIMP.busy = false;
+    body.innerHTML = `
+      <div class="typeimp-sum">
+        <div><span>更新</span><strong class="is-ok">${res.done.length}<em>件</em></strong></div>
+        <div><span>失敗</span><strong class="${res.failed.length ? 'is-error' : ''}">${res.failed.length}<em>件</em></strong></div>
+      </div>
+      ${res.failed.length ? `<p class="form-error">${res.failed.slice(0, 5).map((f) => `${esc(f.name)}：${esc(f.error)}`).join('<br>')}</p>` : '<p class="typeimp-ok">GHSラベルを反映しました。農薬一覧の行をクリックすると詳細に表示されます。</p>'}
+      <div class="typeimp-actions">
+        <button class="btn btn-primary" type="button" id="ghsImpClose2">閉じる</button>
+      </div>`;
+    const c = body.querySelector('#ghsImpClose2');
+    if (c) c.addEventListener('click', () => location.reload());
+    toast(`GHSラベルを ${res.done.length}件に反映しました。`);
+  } catch (err) {
+    GHSIMP.busy = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'GHSラベルを反映する'; }
+    toast(err.message, 'err');
+  }
+}
+
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-ghs-import]')) { e.preventDefault(); openGhsImport(); }
 });
 
 async function openLot(lotId) {
@@ -1220,7 +1397,7 @@ async function viewSprayForm(root, params, id) {
   const typeOfLot = (lot) => lot.chemical_type
     || dilutionOf(lot.product_name)?.chemical_type
     || UNCLASSIFIED;
-  // v1.7.0: 在庫に存在する種類だけに絞らず、正式分類すべてを選べるようにする
+  // v1.7.1: 在庫に存在する種類だけに絞らず、正式分類すべてを選べるようにする
   const typeOptions = Array.from(new Set(lots.map(typeOfLot).filter(Boolean))).sort();
   const typeCount = (t) => lots.filter((l) => typeOfLot(l) === t).length;
   const typeList = [
@@ -1368,7 +1545,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.7.0 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.7.1 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -2157,7 +2334,7 @@ async function collectFor(kind, filters) {
 
 
 /* ================================================================
- * v1.7.0 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
+ * v1.7.1 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
  * ================================================================ */
 let PRODUCT_TYPE_MAP = null;
 let AUTO_TIMER = null;
@@ -2217,7 +2394,7 @@ document.addEventListener('change', (e) => {
 });
 
 /* ================================================================
- * v1.7.0 薬剤種類管理（未分類の一括編集）
+ * v1.7.1 薬剤種類管理（未分類の一括編集）
  * ================================================================ */
 const CHEM_UI = { rows: [], showAll: false, query: '', dirty: new Map(), busy: false };
 
@@ -2711,7 +2888,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.7.0" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.7.1" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -2895,7 +3072,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.7.0';
+      const version = $('#bkVersion')?.value.trim() || '1.7.1';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -3109,7 +3286,7 @@ boot();
 
 
 /* ==================================================================
- * v1.7.0 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.7.1 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
