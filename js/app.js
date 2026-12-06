@@ -1656,6 +1656,9 @@ function openSheetPreview(record, details) {
   const dateKey = String(record.spray_date || todayISO()).replace(/-/g, '');
   const fileName = `防除記録_${dateKey}_${recordNo}.pdf`;
 
+  // 帳票HTMLはここで1回だけ生成。プレビューとPDFはこの同じ描画結果を使う
+  const sheetDocHtml = buildSheetDoc(record, details);
+
   const overlay = document.createElement('div');
   overlay.className = 'sheet-preview';
   overlay.id = 'sheetPreview';
@@ -1670,7 +1673,7 @@ function openSheetPreview(record, details) {
       <button class="btn btn-sm btn-ghost" type="button" data-sheet="close">閉じる</button>
     </div>
     <div class="sheet-scroll">
-      <div id="printArea">${buildSheetDoc(record, details)}</div>
+      <div id="printArea">${sheetDocHtml}</div>
     </div>
   `;
   document.body.appendChild(overlay);
@@ -1692,10 +1695,9 @@ function openSheetPreview(record, details) {
     if (kind === 'close') close();
     else {
       // 帳票プレビューも印刷専用テンプレート（#printRoot / #printArea）で出力する
-      const list = toDetailRows(details);
-      const doc = buildSheetDoc(record, list);
+      const area = overlay.querySelector('#printArea');
       if (kind === 'pdf') toast('印刷画面で「送信先：PDFに保存」を選んでください。ファイル名は自動で入ります。');
-      printHtml(doc || '<p class="print-empty">帳票データがありません</p>', { fileName });
+      printHtml(area ? area.innerHTML : sheetDocHtml, { fileName });
     }
   });
   document.addEventListener('keydown', onKey);
@@ -2392,43 +2394,6 @@ function toDetailRows(details) {
 }
 
 /* ---------------------------------------------------------------- 防除記録の詳細（記録書） */
-function sheetHtml(record, details) {
-  const rows = toDetailRows(details).map((d) => `
-    <tr>
-      <td>${esc(d.product_name)}</td>
-      <td class="mono">${esc(d.lot_id)}</td>
-      <td class="ta-r">${d.standard_dilution ? num(d.standard_dilution, 0) : '—'}</td>
-      <td class="ta-r">${num(d.actual_dilution, 0)}</td>
-      <td class="ta-r">${d.usage_count}</td>
-      <td>${esc(d.chemical_type) || '—'}</td>
-      <td class="ta-r">${sprayUsedText(record, d)}</td>
-    </tr>`).join('');
-
-  return `
-    <div class="sheet">
-      <div class="sheet-title">防除用薬剤希釈倍率計算記録書</div>
-      <div class="sheet-meta">
-        <div><span>記録番号</span><b class="mono">${esc(record.record_no)}</b></div>
-        <div><span>散布日</span><b>${dateJP(record.spray_date)}</b></div>
-        <div><span>散布場所</span><b>${esc(record.field_name) || '—'}</b></div>
-        <div><span>対象作物</span><b>${esc(cropOf(record)) || '—'}</b></div>
-        <div><span>作業者</span><b>${esc(record.worker) || '—'}</b></div>
-        <div><span>確認者</span><b>${esc(record.checker) || '—'}</b></div>
-        <div><span>散布液総量</span><b>${num(record.total_spray_volume_l, 1)} L</b></div>
-      </div>
-      <table class="sheet-table">
-        <thead>
-          <tr><th>使用薬剤</th><th>ロットID</th><th>指定倍率</th><th>実使用倍率</th><th>使用回数</th><th>薬剤種類</th><th>投入薬量(mL/g)</th></tr>
-        </thead>
-        <tbody>${rows}</tbody>
-      </table>
-      <p class="sheet-note">備考：${esc(record.remarks) || '—'}</p>
-      <div class="sheet-sign">
-        <div>作業者 ㊞</div>
-        <div>確認者 ㊞</div>
-      </div>
-    </div>`;
-}
 
 /**
  * 防除記録の詳細画面（唯一のコンポーネント）
@@ -2441,7 +2406,7 @@ async function openSpray(id) {
     ${sprayDetailHtml(record, detailRows)}
     <details class="save-debug" style="margin-top:12px">
       <summary>帳票（希釈倍率計算記録書）を表示</summary>
-      ${sheetHtml(record, detailRows)}
+      <div class="sheet-scroll">${buildSheetDoc(record, detailRows)}</div>
     </details>
     <div class="form-actions">
       <button class="btn btn-primary" type="button" data-action="print-sheet" data-id="${esc(record.id)}">PDFとして保存（印刷）</button>
