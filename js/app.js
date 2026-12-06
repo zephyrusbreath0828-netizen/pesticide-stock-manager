@@ -31,6 +31,7 @@ const TITLES = {
   'usage-new': ['使用履歴の入力', '手作業で使用量を記録'],
   ledger: ['農薬使用台帳', '期間で集計する使用実績'],
   export: ['CSV・帳票出力', 'CSV / Excel / PDF'],
+  settings: ['システム設定', '管理者パスワード・削除監査ログ'],
   admin: ['バックアップ・復旧', '自動バックアップと管理'],
 };
 
@@ -266,6 +267,7 @@ const ROUTES = {
   ledger: (root, params, id) => viewLedger(root, params, id),
   chemical: (root, params, id) => viewChemicalTypes(root, params, id),
   export: (root, params, id) => viewExport(root, params, id),
+  settings: (root, params, id) => viewSettings(root, params, id),
   admin: (root, params, id) => viewAdmin(root, params, id),
 };
 
@@ -1286,7 +1288,10 @@ function openDeleteDialog({ kind, id, label }) {
       // 台帳・一覧を再取得（再集計）
       setTimeout(() => { if (state.session) route(); }, 900);
     } catch (err) {
-      errEl.textContent = err.message;
+      const msg = String(err && err.message ? err.message : err);
+      errEl.textContent = /管理者パスワード|password/i.test(msg)
+        ? '管理者パスワードが正しくありません'
+        : msg;
       errEl.hidden = false;
       btn.disabled = false;
       btn.textContent = '削除する';
@@ -3316,28 +3321,9 @@ async function viewAdmin(root, params, id) {
       </div>
     </section>
 
-    <section class="card" id="adminSecurity">
-      <div class="card-head"><h3>管理者設定 — 管理者パスワード</h3><span class="hint">削除の実行に必要</span></div>
-      <p class="hint" id="adminPwStatus">${pw && pw.configured
-      ? `設定済み${pw.updated_at ? `（更新 ${esc(fmtDateTime(pw.updated_at))}）` : ''}`
-      : '未設定です。削除機能を使う前に設定してください。'}</p>
-      <div class="admin-grid">
-        <label class="field"><span>現在のパスワード（未設定なら空欄）</span>
-          <input type="password" id="adminPwCurrent" autocomplete="new-password" placeholder="未設定の場合は空欄">
-        </label>
-        <label class="field"><span>新しいパスワード（8文字以上）</span>
-          <input type="password" id="adminPwNext" autocomplete="new-password" placeholder="8文字以上">
-        </label>
-        <label class="field"><span>新しいパスワード（確認）</span>
-          <input type="password" id="adminPwConfirm" autocomplete="new-password" placeholder="もう一度入力">
-        </label>
-      </div>
-      <div class="bk-actions">
-        <button class="btn btn-primary" type="button" data-admin-pw-save ${isAdmin ? '' : 'disabled'}>管理者パスワードを保存</button>
-        <span class="hint">bcrypt でハッシュ化して保存します（平文は保存しません）。</span>
-      </div>
-      <p class="form-error" id="adminPwError" hidden></p>
-      <p class="form-ok" id="adminPwOk" hidden></p>
+    <section class="card">
+      <div class="card-head"><h3>管理者設定</h3><span class="hint">システム設定へ移動</span></div>
+      <p class="hint">管理者パスワードの設定・変更と削除監査ログは <a href="#/settings">システム設定 → 管理者設定</a> で行います。</p>
     </section>
 
     <section class="card">
@@ -4267,3 +4253,72 @@ document.addEventListener('click', (e) => {
     openTypeImport();
   }
 });
+
+/* ---------------------------------------------------------------- システム設定（v1.8.1） */
+async function viewSettings(root, params, id) {
+  const [pw, logs] = await Promise.all([
+    db.adminPasswordStatus().catch(() => null),
+    db.fetchDeleteLog(20).catch(() => []),
+  ]);
+  if (id !== state.renderId) return;
+
+  const cfg = pw || { configured: false };
+  root.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h2>システム設定</h2>
+        <p>管理者パスワードの管理と、使用履歴・防除記録の削除監査ログ。</p>
+      </div>
+    </div>
+
+    <section class="card" id="adminSecurity">
+      <div class="card-head"><h3>管理者設定 — 管理者パスワード</h3><span class="hint">削除の実行に必要</span></div>
+      <p class="hint" id="adminPwStatus">${cfg.configured
+      ? `設定済み${cfg.updated_at ? `（更新 ${esc(fmtDateTime(cfg.updated_at))}）` : ''}`
+      : '未設定です（初回は tom が自動登録されます）。'}</p>
+      ${cfg.is_default ? '<p class="notice">初期パスワード（tom）のままです。変更してください。</p>' : ''}
+      <div class="admin-grid">
+        <label class="field"><span>現在のパスワード</span>
+          <input type="password" id="adminPwCurrent" autocomplete="current-password" placeholder="現在のパスワード">
+        </label>
+        <label class="field"><span>新しいパスワード（3文字以上）</span>
+          <input type="password" id="adminPwNext" autocomplete="new-password" placeholder="3文字以上">
+        </label>
+        <label class="field"><span>新しいパスワード（確認）</span>
+          <input type="password" id="adminPwConfirm" autocomplete="new-password" placeholder="もう一度入力">
+        </label>
+      </div>
+      <div class="bk-actions">
+        <button class="btn btn-primary" type="button" data-admin-pw-save>管理者パスワードを変更</button>
+        <span class="hint">bcrypt でハッシュ化して保存します（平文は保存しません）。</span>
+      </div>
+      <p class="form-error" id="adminPwError" hidden></p>
+      <p class="form-ok" id="adminPwOk" hidden></p>
+    </section>
+
+    <section class="card table-card">
+      <div class="card-head"><h3>削除の監査ログ</h3><span class="hint">最新 ${logs.length} 件</span></div>
+      ${logs.length ? `
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th>日時</th><th>実施者</th><th>種別</th><th>防除記録番号</th><th>対象使用履歴ID</th><th>復元在庫量</th><th>IP</th></tr></thead>
+            <tbody>
+              ${logs.map((l) => {
+                const rest = Array.isArray(l.restored) ? l.restored : [];
+                const qty = rest.map((r) => `${esc(r.product_name || '')} +${num(r.restored, 3)}${esc(r.unit || '')}`).join('<br>');
+                return `<tr>
+                  <td class="mono">${fmtDateTime(l.performed_at)}</td>
+                  <td>${esc(l.performed_email || '—')}</td>
+                  <td>${l.kind === 'spray_record' ? '防除記録' : '使用履歴'}</td>
+                  <td class="mono">${esc(l.record_no || '—')}</td>
+                  <td class="mono">${esc(l.target_id || '—')}</td>
+                  <td>${qty || '—'}</td>
+                  <td class="mono">${esc(l.performed_ip || '—')}</td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>` : '<p class="empty">削除の履歴はまだありません。</p>'}
+    </section>`;
+}
+

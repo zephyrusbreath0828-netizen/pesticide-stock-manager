@@ -15,7 +15,7 @@ export const STORAGE_LOCATIONS = ['神山', '木沢'];
 export const ALLOWED_EMAIL_DOMAIN = 'setolas.co.jp';
 
 /** アプリのバージョン（画面表示用） */
-export const APP_VERSION = '1.8.0';
+export const APP_VERSION = '1.8.1';
 export const APP_BUILD = '1.7.6';
 
 /** 在庫不足と判定する割合（購入時重量に対する現在在庫）。DB 側の 0.3 と揃える。 */

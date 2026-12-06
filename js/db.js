@@ -1294,6 +1294,12 @@ export async function fetchSprayList(filters = {}) {
 
 
 /* ---------------------------------------------- 削除（管理者パスワード・v1.8.0） */
+export async function ensureAdminPassword() {
+  const { data, error } = await supabase.rpc('ensure_admin_password');
+  if (error) throw new Error(toMessage(error));
+  return data || { initialized: false };
+}
+
 export async function adminPasswordStatus() {
   const { data, error } = await supabase.rpc('admin_password_status');
   if (error) throw new Error(toMessage(error));

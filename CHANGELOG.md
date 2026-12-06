@@ -1,3 +1,15 @@
+## v1.8.1（2026-12-06）— 管理者パスワード（システム設定）／初期値 tom
+
+- **保存先**：`app_settings` / `key='admin_password_hash'` / value＝bcrypt ハッシュ（平文禁止）。
+- **初期パスワード**：`tom`。`admin_password_hash` が無い初回起動時に自動登録（`ensure_admin_password()`）。
+- **新メニュー**：システム設定 → 管理者設定。パスワード変更は**現在のパスワード必須**。
+- **削除の順序**：① `pesticide_usage` ② `spray_record_details` ③ `spray_record`（他の明細が無い場合）
+  ④ `current_weight` 復元 ⑤ 監査ログ。認証はすべての削除処理の前。
+- **認証失敗**：`管理者パスワードが正しくありません` を表示し、削除中止（DB関数側でも強制）。
+- **監査ログ**：日時／実施者／対象使用履歴ID／防除記録番号／復元在庫量／IP。システム設定で閲覧。
+- `delete_usage_admin()` を用意（フロントの `db.deleteUsageAdmin()` と呼び出し名一致）。
+- SQL: `sql/admin_password_v1.8.1.sql`（冪等・DROP TABLE／TRUNCATE なし）。
+
 ## v1.8.0（2026-12-06）— 使用履歴の削除（管理者パスワード・在庫復元・監査ログ）
 
 - **削除**：防除記録（明細・使用履歴を含む）と使用履歴1件を画面から削除できるようにした。
