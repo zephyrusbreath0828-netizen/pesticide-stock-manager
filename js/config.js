@@ -15,7 +15,7 @@ export const STORAGE_LOCATIONS = ['神山', '木沢'];
 export const ALLOWED_EMAIL_DOMAIN = 'setolas.co.jp';
 
 /** アプリのバージョン（画面表示用） */
-export const APP_VERSION = '1.8.7';
+export const APP_VERSION = '1.8.8';
 export const APP_BUILD = '1.7.6';
 
 /** 在庫不足と判定する割合（購入時重量に対する現在在庫）。DB 側の 0.3 と揃える。 */
@@ -82,6 +82,16 @@ export function stockUnitOf(containerUnit, productName = '') {
   if (u === 'mL' || u === 'g') return u;
   return /乳剤|フロアブル|液剤|ゾル|エアゾール|エマルジョン|油剤|サスペンション/.test(String(productName || ''))
     ? 'mL' : 'g';
+}
+
+/**
+ * 農薬マスターの単位（v1.8.8）。実在する列の値を使う。
+ * unit → source_unit → container_unit の順。空なら品名から g / mL を判定する。
+ */
+export function unitOfMaster(row) {
+  if (!row) return 'g';
+  const raw = row.unit ?? row.source_unit ?? row.container_unit ?? '';
+  return stockUnitOf(raw, row.product_name || '');
 }
 
 /**

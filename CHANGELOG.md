@@ -1,3 +1,16 @@
+## v1.8.8（2026-12-06）— 単位列の不具合修正（column m.source_unit does not exist）
+
+- `pesticide_master` に存在しない `source_unit` を参照していたため防除記録作成画面が落ちていた。
+  SQL ビュー（v_usage / v_ledger / v_spray_detail）と JS の取得列から `source_unit` 依存を除去。
+- 単位の解決は `unitOfMaster()` の1関数に統一。`unit` →（無ければ）`source_unit` → `container_unit`
+  → 品名から g / mL を判定。**g 固定・kg 固定・L 固定はしない。**
+- `pesticide_master` に無い列（`unit` / `source_unit` / `container_unit`）は `ADD COLUMN IF NOT EXISTS`
+  で追加し、既存値から `unit` を補完（データは削除しない）。
+- 帳票・使用履歴・台帳・防除記録詳細の単位をすべて `unitOfMaster()` に統一。
+  サフオイル乳剤は 現在在庫 1037 mL／投入薬量 200 mL と表示。
+- 帳票生成時に 品名／保存単位／表示単位／投入量 を `console.table` で出力。
+- `app_settings(key='system').value.version` を 1.8.8 に更新（SQL と起動時同期の両方）。
+
 ## v1.8.7（2026-12-06）— 帳票の描画元を1つに統一
 
 - 帳票HTMLは `buildSheetDoc()` の**1箇所だけ**で生成。帳票プレビュー・防除記録詳細・

@@ -6,7 +6,7 @@ import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
          LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY, HAZARD_TYPES, HAZARD_TYPES_ALL,
          ALLOWED_EMAIL_DOMAIN, STORAGE_LOCATIONS, SPRAY_FIELDS, TARGET_CROPS } from './config.js';
-import { stockUnitOf, stockValue, fmtWeight, compareProductName, toBaseUnit, baseUnitOf } from './config.js';
+import { stockUnitOf, stockValue, fmtWeight, compareProductName, toBaseUnit, baseUnitOf, unitOfMaster } from './config.js';
 
 /** 在庫量を g / mL で表示する（v1.8.4。kg / L は ×1000 して換算） */
 function wtUnit(lot) { return baseUnitOf(stockUnitOf(lot?.container_unit, lot?.product_name)); }
@@ -17,7 +17,7 @@ function wtText(lot, value) {
 
 /** 使用量・在庫量の表示（行ごとの単位で g / mL） */
 function qtyOf(row, value) {
-  const unit = row?.base_unit || row?.unit || row?.unit_raw || row?.source_unit || row?.container_unit || '';
+  const unit = row?.base_unit || unitOfMaster(row);
   const v = value === undefined ? (row?.base_used ?? row?.used_weight) : value;
   return toBaseUnit(v, unit);
 }
@@ -1488,7 +1488,7 @@ function buildSheetDoc(record, details) {
 
   const rows = list.map((d, i) => {
     const used = d.base_used ?? d.used_weight ?? d.dose_ml ?? null;
-    const unit = baseUnitOf(d.base_unit || d.unit_raw || d.unit || 'g');
+    const unit = unitOfMaster(d);
     const stock = d.current_weight ?? d.stock_now ?? d.stock_kg ?? null;
     return `
       <tr>
@@ -1511,11 +1511,19 @@ function buildSheetDoc(record, details) {
         <td class="c-name"></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
       </tr>`).join('');
 
+  // v1.8.8 単位の確認ログ（品名 / 保存単位 / 表示単位 / 投入量）
+  console.table(list.map((d) => ({
+    品名: d.product_name,
+    保存単位: d.unit ?? d.unit_raw ?? '—',
+    表示単位: unitOfMaster(d),
+    投入量: d.base_used ?? d.used_weight ?? d.dose_ml,
+  })));
+
   const sums = new Map();
   for (const d of list) {
     const v = d.base_used ?? d.used_weight ?? d.dose_ml;
     if (v === null || v === undefined) continue;
-    const u = baseUnitOf(d.base_unit || d.unit_raw || d.unit || 'g');
+    const u = unitOfMaster(d);
     sums.set(u, (sums.get(u) || 0) + Number(v));
   }
   const sumText = sums.size
@@ -1871,7 +1879,7 @@ async function viewSprayForm(root, params, id) {
   ].filter((t, i, a) => a.indexOf(t) === i);
   const stdOfLot = (lot) => dilutionOf(lot.product_name)?.standard_dilution_min || '';
   // 薬剤ごとの表示単位（g / mL）
-  const unitOfLot = (lot) => stockUnitOf(lot?.container_unit, lot?.product_name);
+  const unitOfLot = (lot) => unitOfMaster(lot);
   // v1.7.7 投入薬量の換算係数（保存単位が g/mL なら ×1000）
   const doseFactorOf = (lot) => {
     const u = unitOfLot(lot);
@@ -2479,7 +2487,7 @@ async function openProduct(productName) {
   const head = lots[0];
   const cur = lots.reduce((a, r) => a + Number(r.current_weight || 0), 0);
   const ini = lots.reduce((a, r) => a + Number(r.initial_weight || 0), 0);
-  const unit = head.source_unit || head.container_unit || WEIGHT_UNIT;
+  const unit = unitOfMaster(head) || WEIGHT_UNIT;
   const ghs = [];
   for (let i = 1; i <= 9; i += 1) {
     const v = head[`ghs_${i}`];

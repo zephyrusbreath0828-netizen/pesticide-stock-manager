@@ -392,7 +392,7 @@ export function parseSheet(XLSX, workbook) {
         excel_initial_weight: initial === null ? null : round3(initial),
         excel_current_weight: current === null ? null : round3(current),
         excel_unit: wUnitInitial || '',
-        source_unit: wUnitInitial || '',
+        unit: wUnitInitial || '',
       },
     });
   }
@@ -435,7 +435,7 @@ export function toPayload(records) {
     business_office: r.data.business_office || '',
     container_volume: r.data.container_volume,
     container_unit: r.data.container_unit || '',
-    source_unit: r.data.source_unit || '',
+    unit: r.data.unit || r.data.source_unit || '',
     excel_initial_weight: r.data.excel_initial_weight,
     excel_current_weight: r.data.excel_current_weight,
     excel_unit: r.data.excel_unit || '',

@@ -7,6 +7,7 @@
  */
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './env.js';
+import { unitOfMaster } from './config.js';
 import { LOW_STOCK_RATIO, LOT_SELECTABLE_STATUSES, LOT_EXCLUDED_STATUSES } from './config.js';
 import { compareProductName } from './config.js';
 
@@ -471,7 +472,7 @@ export async function fetchSprayRecord(id) {
   const ids = [...new Set(raw.map((d) => d.pesticide_id).filter(Boolean))];
   if (ids.length) {
     const { data: masters } = await supabase.from('pesticide_master')
-      .select('id,source_unit,container_unit').in('id', ids);
+      .select('*').in('id', ids);
     const map = new Map((masters || []).map((m) => [m.id, m]));
     const bu = (u) => {
       const t = String(u || '').toLowerCase();
@@ -482,7 +483,7 @@ export async function fetchSprayRecord(id) {
     raw = raw.map((d) => {
       const m = map.get(d.pesticide_id);
       if (!m) return d;
-      const u = m.source_unit || m.container_unit || '';
+      const u = m.unit || m.source_unit || m.container_unit || '';
       return { ...d, unit_raw: d.unit_raw || u, base_unit: d.base_unit || bu(u) };
     });
   }
@@ -548,7 +549,7 @@ function normalizeLedger(list, source) {
     standard_dilution: r.standard_dilution,
     usage_count: r.usage_count || 1,
     record_no: r.record_no || '',
-    unit: r.unit || r.source_unit || '',
+    unit: unitOfMaster(r),
     source,
   }));
 }
@@ -693,7 +694,7 @@ export async function upsertPesticidesBulk(list) {
   for (let i = 0; i < names.length; i += 60) {
     const chunk = names.slice(i, i + 60);
     const { data, error } = await supabase.from('pesticide_master')
-      .select('id, lot_id, product_name, arrival_date, storage_location, business_office, initial_weight, current_weight, container_unit, source_unit')
+      .select('*')
       .in('product_name', chunk);
     if (error) throw new Error(toMessage(error));
     (data || []).forEach((row) => {
@@ -721,7 +722,7 @@ export async function upsertPesticidesBulk(list) {
     if (Number(cur.initial_weight) !== Number(row.initial_weight)) patch.initial_weight = row.initial_weight;
     if (Number(cur.current_weight) !== Number(row.current_weight)) patch.current_weight = row.current_weight;
     if (String(cur.container_unit || '') !== String(row.container_unit || '')) patch.container_unit = row.container_unit;
-    if (String(cur.source_unit || '') !== String(row.source_unit || '')) patch.source_unit = row.source_unit;
+    if (String(cur.unit || '') !== String(row.unit || '')) patch.unit = row.unit;
     patch.excel_initial_weight = row.excel_initial_weight;
     patch.excel_current_weight = row.excel_current_weight;
     patch.excel_unit = row.excel_unit || '';
@@ -734,7 +735,7 @@ export async function upsertPesticidesBulk(list) {
     if (!cur) { inserts.push(row); continue; }
     const patch = patchOf(row, cur);
     const weightChanged = 'initial_weight' in patch || 'current_weight' in patch;
-    const unitChanged = 'container_unit' in patch || 'source_unit' in patch;
+    const unitChanged = 'unit' in patch || 'container_unit' in patch || 'source_unit' in patch;
     if (!weightChanged && !unitChanged) {
       out.unchanged += 1;
       continue;
@@ -1117,7 +1118,7 @@ export async function fetchLotStocks(ids) {
   if (!list.length) return [];
   const { data, error } = await supabase
     .from('pesticide_master')
-    .select('id, product_name, lot_id, current_weight, status, source_unit, container_unit')
+    .select('*')
     .in('id', list);
   if (error) throw new Error(toMessage(error));
   return data || [];
@@ -1147,7 +1148,7 @@ export async function ensureSprayUsageSafe(recordId, details, header) {
   const doseOf = (dil) => Math.round((total / Number(dil || 1)) * 1000 * 100) / 100;
   const rowsOut = details.map((d) => {
     const lot = lotOf(d.pesticide_id);
-    const unit = lot.source_unit || lot.container_unit || '';
+    const unit = unitOfMaster(lot);
     const factor = (unit === 'g' || unit === 'mL' || unit === 'ml') ? 1000 : 1;
     return {
       spray_record_id: recordId,
@@ -1203,7 +1204,7 @@ export async function verifySpraySave(recordId, ids, beforeMap) {
     return {
       product_name: l.product_name,
       lot_id: l.lot_id,
-      unit: l.source_unit || l.container_unit || '',
+      unit: unitOfMaster(l),
       before: b,
       after: a,
       used: b === null ? null : Math.round((b - a) * 1000) / 1000,
