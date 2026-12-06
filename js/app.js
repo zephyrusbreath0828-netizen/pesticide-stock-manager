@@ -1207,6 +1207,7 @@ function renderSpraySaveResult(el, result, header) {
       <li><span>在庫更新</span>${mark(applied)}${applied ? `（${Number(r.stock_rows || 0)}件）` : '（「作業完了」にすると反映）'}</li>
       <li><span>使用履歴生成</span>${mark(applied)}${applied ? `（生成件数：${Number(r.usage_rows || 0)}）` : ''}</li>
       <li><span>使用台帳反映</span>${mark(applied)}${applied ? `（${Number(r.ledger_rows || 0)}件）` : ''}</li>
+      <li><span>保存件数</span><b>${Number(r.saved_rows || 1)}件</b></li>
     </ul>
     ${rows ? `
       <div class="save-stock">
@@ -1221,6 +1222,7 @@ function renderSpraySaveResult(el, result, header) {
     <details class="save-debug">
       <summary>デバッグ情報</summary>
       <dl>
+        <dt>記録番号</dt><dd class="mono">${esc(r.record_no || '—')}</dd>
         <dt>status</dt><dd>${esc(status)}</dd>
         <dt>spray_record_id</dt><dd class="mono">${esc(r.spray_record_id || r.id || '—')}</dd>
         <dt>detail件数</dt><dd>${Number(r.detail_count || 0)}</dd>

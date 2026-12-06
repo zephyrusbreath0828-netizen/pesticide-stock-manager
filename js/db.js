@@ -40,7 +40,7 @@ const MESSAGES = [
   [/入荷年月日より前/i, '使用年月日が入荷年月日より前です。'],
   [/薬剤は3種類まで/i, '薬剤は3種類までです。'],
   [/duplicate key value.*lot_id/i, 'ロットIDが重複しました。もう一度保存してください。'],
-  [/duplicate key value.*record_no/i, '記録番号が重複しました。もう一度保存してください。'],
+  [/duplicate key value.*record_no/i, '記録番号の採番が競合しました（自動再採番に失敗）。管理者に連絡してください。'],
   [/chk_usage_after|chk_usage_used/i, '使用量が在庫量を超えています。'],
   [/Failed to fetch|NetworkError|fetch failed|Load failed|NetworkError when attempting/i, 'データベースへ接続できません。'],
 ];
