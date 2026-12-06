@@ -1167,3 +1167,21 @@ body.is-locked { overflow: hidden; }
   color: var(--signal, #C64B1B); font-weight: 800; font-size: 11px; }
 .imp-sum.imp-sum5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 @media (max-width: 720px) { .imp-sum.imp-sum5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ---------------------------------------------------------------- 保存結果（v1.7.7） */
+.save-head { font-size: 13px; margin-bottom: 8px; }
+.save-log { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 3px; }
+.save-log li { display: flex; gap: 10px; font-size: 12.5px; }
+.save-log li span { min-width: 96px; color: var(--ink-3); }
+.save-log .ok { color: var(--green); }
+.save-stock { margin-bottom: 10px; }
+.save-sub { font-size: 11px; font-weight: 700; letter-spacing: .06em; color: var(--ink-3); margin-bottom: 5px; }
+.save-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.save-scroll .mini-table { min-width: 520px; }
+.save-debug { margin-bottom: 10px; font-size: 12px; }
+.save-debug summary { cursor: pointer; color: var(--ink-3); }
+.save-debug dl { display: grid; grid-template-columns: 130px 1fr; gap: 3px 10px; margin: 6px 0 0; }
+.save-debug dt { color: var(--ink-3); font-family: var(--mono); font-size: 11px; }
+.save-debug dd { margin: 0; font-family: var(--mono); }
+.save-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.form-ok { max-height: none; }

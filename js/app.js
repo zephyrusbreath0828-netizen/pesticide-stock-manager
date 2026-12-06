@@ -1175,6 +1175,66 @@ function sprayStatusOptions(current, { all = false } = {}) {
     .map((s) => `<option value="${esc(s)}" ${s === cur ? 'selected' : ''}>${esc(s)}</option>`).join('');
 }
 
+/* ---------------------------------------------------------------- 保存結果（v1.7.7） */
+/**
+ * 保存処理の実行ログ・生成件数・在庫の前後・デバッグ情報を表示する。
+ * 状態が undefined のまま表示される不具合の再発防止として、値は必ず文字列化して出す。
+ */
+function renderSpraySaveResult(el, result, header) {
+  const r = result || {};
+  const status = r.status || header.status || '作業完了';
+  const applied = r.stock_applied === true || status === '作業完了';
+  const changes = Array.isArray(r.stock_changes) ? r.stock_changes : [];
+  const rows = changes.map((c) => `
+    <tr>
+      <td>${esc(c.product_name || '')}</td>
+      <td class="mono">${esc(c.lot_id || '')}</td>
+      <td class="num">${num(c.before, 3)}${esc(c.unit || '')}</td>
+      <td class="num">→</td>
+      <td class="num"><b>${num(c.after, 3)}${esc(c.unit || '')}</b></td>
+      <td class="num">${num(c.used, 3)}${esc(c.unit || '')}</td>
+    </tr>`).join('');
+
+  const mark = (ok) => ok ? '<b class="ok">実行</b>' : '<span class="muted">対象外</span>';
+
+  el.innerHTML = `
+    <div class="save-head">
+      記録番号「<strong class="mono">${esc(r.record_no || '—')}</strong>」を
+      「<strong>${esc(status)}</strong>」で保存しました。
+    </div>
+    <ul class="save-log">
+      <li><span>状態</span><b>${esc(status)}</b></li>
+      <li><span>在庫更新</span>${mark(applied)}${applied ? `（${Number(r.stock_rows || 0)}件）` : '（「作業完了」にすると反映）'}</li>
+      <li><span>使用履歴生成</span>${mark(applied)}${applied ? `（生成件数：${Number(r.usage_rows || 0)}）` : ''}</li>
+      <li><span>使用台帳反映</span>${mark(applied)}${applied ? `（${Number(r.ledger_rows || 0)}件）` : ''}</li>
+    </ul>
+    ${rows ? `
+      <div class="save-stock">
+        <div class="save-sub">在庫の更新</div>
+        <div class="save-scroll">
+          <table class="mini-table">
+            <thead><tr><th>農薬名</th><th>ロット</th><th class="ta-r">更新前</th><th></th><th class="ta-r">更新後</th><th class="ta-r">使用量</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>` : ''}
+    <details class="save-debug">
+      <summary>デバッグ情報</summary>
+      <dl>
+        <dt>status</dt><dd>${esc(status)}</dd>
+        <dt>spray_record_id</dt><dd class="mono">${esc(r.spray_record_id || r.id || '—')}</dd>
+        <dt>detail件数</dt><dd>${Number(r.detail_count || 0)}</dd>
+        <dt>生成履歴件数</dt><dd>${Number(r.usage_rows || 0)}</dd>
+        <dt>在庫更新件数</dt><dd>${Number(r.stock_rows || 0)}</dd>
+      </dl>
+    </details>
+    <div class="save-actions">
+      <a class="btn btn-sm" href="#/spray">使用履歴一覧を見る</a>
+      <a class="btn btn-sm btn-ghost" href="#/inventory">農薬一覧（在庫）を見る</a>
+    </div>`;
+  el.hidden = false;
+}
+
 /* ---------------------------------------------------------------- 帳票（防除用薬剤希釈倍率計算記録書） */
 /**
  * 帳票HTMLを組み立てる。画面（A4）と印刷で同じものを使う。
@@ -1495,7 +1555,12 @@ async function viewSprayForm(root, params, id) {
   const stdOfLot = (lot) => dilutionOf(lot.product_name)?.standard_dilution_min || '';
   // 薬剤ごとの表示単位（g / mL）
   const unitOfLot = (lot) => stockUnitOf(lot?.container_unit, lot?.product_name);
-  const curStatus = editing?.record.status || '下書き';
+  // v1.7.7 投入薬量の換算係数（保存単位が g/mL なら ×1000）
+  const doseFactorOf = (lot) => {
+    const u = unitOfLot(lot);
+    return (u === 'g' || u === 'mL') ? 1000 : 1;
+  };
+  const curStatus = editing?.record.status || '作業完了';   // v1.7.7 未選択時は作業完了
   const isDone = curStatus === '作業完了';
 
   // 修正時は「すでに減算済みの分」を在庫に戻して判定する
@@ -1739,7 +1804,7 @@ async function viewSprayForm(root, params, id) {
         return;
       }
 
-      const usedMl = (total / act) * DOSE_FACTOR;
+      const usedMl = (total / act) * doseFactorOf(lot);
       const stockMl = stockKgOf(lot); // 保存値＝Excelの単位（g/mL）
       const u = unitOfLot(lot);
       cell.innerHTML = `${fmtWeight(usedMl)} <span class="muted">${u}</span>`
@@ -1911,7 +1976,10 @@ async function viewSprayForm(root, params, id) {
     const total = Number(form.total_spray_volume_l.value);
     if (!(total > 0)) { errEl.textContent = '散布液総量を入力してください。'; errEl.hidden = false; return; }
 
-    const status = form.status ? form.status.value : curStatus;
+    // v1.7.7: 状態が未選択・空なら「作業完了」で保存する
+    const status = (form.status && String(form.status.value || '').trim())
+      ? form.status.value
+      : '作業完了';
 
     const header = {
       id: editing ? editing.record.id : null,
@@ -1932,25 +2000,20 @@ async function viewSprayForm(root, params, id) {
     try {
       const result = await db.saveSprayRecord(header, details);
       autoBackup('spray');
-      if (result.stock_applied) {
-        toast(`防除記録 ${result.record_no} を「作業完了」で保存しました（使用履歴 ${result.usage_rows} 件・在庫を更新）。`);
-      } else {
-        toast(`防除記録 ${result.record_no} を「${result.status}」で保存しました（在庫は更新されません）。`);
-      }
+      renderSpraySaveResult(okEl, result, header);
+      toast(result.stock_applied
+        ? `防除記録 ${result.record_no} を「${result.status}」で保存しました（使用履歴 ${result.usage_rows} 件・在庫 ${result.stock_rows} 件を更新）`
+        : `防除記録 ${result.record_no} を「${result.status}」で保存しました（在庫は更新されません）`);
       if (editing) {
-        location.hash = '#/spray';
+        // 一覧へ戻ると再取得される（キャッシュなし）
+        setTimeout(() => { location.hash = '#/spray'; }, 1500);
       } else {
-        okEl.innerHTML = `記録番号「<strong>${esc(result.record_no)}</strong>」を「<strong>${esc(result.status)}</strong>」で保存しました。${
-          result.stock_applied
-            ? `使用履歴 ${result.usage_rows} 件を生成し、在庫と使用台帳を更新しました。`
-            : '在庫・使用履歴はまだ更新されていません（「作業完了」にすると反映されます）。'
-        }<a href="#/spray">一覧で確認する</a>`;
         okEl.hidden = false;
         button.disabled = false;
         button.textContent = '防除記録を保存する';
         form.reset();
         form.spray_date.value = todayISO();
-        if (form.status) form.status.value = '下書き';
+        if (form.status) form.status.value = '作業完了';
         rows().forEach((tr) => {
           tr.querySelector('.drug-type').value = '';
           applyTypeFilter(tr);
@@ -1958,6 +2021,7 @@ async function viewSprayForm(root, params, id) {
           tr.querySelector('.drug-std').value = '';
         });
         recalc();
+        // 一覧・在庫は画面遷移時に最新を取得（モジュール内キャッシュなし）
       }
     } catch (err) {
       errEl.textContent = err.message;
