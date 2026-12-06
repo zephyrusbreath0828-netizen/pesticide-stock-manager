@@ -5,8 +5,45 @@ import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
          LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY, HAZARD_TYPES, HAZARD_TYPES_ALL,
-         ALLOWED_EMAIL_DOMAIN, STORAGE_LOCATIONS, SPRAY_FIELDS, TARGET_CROPS } from './config.js';
+         ALLOWED_EMAIL_DOMAIN, STORAGE_LOCATIONS, SPRAY_FIELDS, TARGET_CROPS, normalizeFieldName } from './config.js';
 import { stockUnitOf, stockValue, fmtWeight, compareProductName, toBaseUnit, baseUnitOf, unitOfMaster } from './config.js';
+
+/* ---------------------------------------------------------------- 散布場所マスター（v1.9.0）
+ * 防除記録作成・防除記録一覧・使用履歴一覧・農薬使用台帳・手動入力のすべてが
+ * この1つの集合を参照する。画面ごとに選択肢を別管理しない。
+ */
+const FIELD_MASTER = new Set(SPRAY_FIELDS);
+
+/** 表記ゆれを正規化してマスターへ寄せる */
+function canonField(name) {
+  return normalizeFieldName(name, [...FIELD_MASTER]);
+}
+
+/** 既存データの散布場所をマスターへ登録（新しい圃場名も選択肢に載る） */
+function registerFields(values) {
+  for (const v of values || []) {
+    const c = canonField(v);
+    if (c) FIELD_MASTER.add(c);
+  }
+}
+
+/** 散布場所の並び（マスター定義順 → 五十音） */
+function fieldList() {
+  const order = [...SPRAY_FIELDS];
+  const rest = [...FIELD_MASTER].filter((f) => !order.includes(f)).sort((a, b) => a.localeCompare(b, 'ja'));
+  return [...order, ...rest];
+}
+
+/** プルダウン用HTML。allLabel を渡すと先頭に「すべて」を入れる */
+function fieldOptionsHtml(current = '', { allLabel = '' } = {}) {
+  const cur = canonField(current) || '';
+  const opts = [];
+  if (allLabel) opts.push(`<option value="" ${cur ? '' : 'selected'}>${esc(allLabel)}</option>`);
+  for (const f of fieldList()) {
+    opts.push(`<option value="${esc(f)}" ${cur === f ? 'selected' : ''}>${esc(f)}</option>`);
+  }
+  return opts.join('');
+}
 
 /** 在庫量を g / mL で表示する（v1.8.4。kg / L は ×1000 して換算） */
 function wtUnit(lot) { return baseUnitOf(stockUnitOf(lot?.container_unit, lot?.product_name)); }
@@ -1732,7 +1769,10 @@ async function viewSpray(root, params, id) {
     field: params.field || '', status: params.status || '', location: params.location || '',
   };
   // v1.7.9: 一覧はビュー優先。ビューが空／不可なら spray_record から取得して補完する
-  const list = await db.fetchSprayList(filters);
+  // 散布場所は表記ゆれを吸収してから絞り込む（サーバー側の ILIKE では「神 山」を拾えない）
+  const list = await db.fetchSprayList({ ...filters, field: '' });
+  registerFields(list.rows.map((r) => r.field_name));
+  if (filters.field) list.rows = list.rows.filter((r) => canonField(r.field_name) === filters.field);
   if (id !== state.renderId) return;
 
   const records = list.rows;
@@ -1766,7 +1806,7 @@ async function viewSpray(root, params, id) {
           ${STORAGE_LOCATIONS.map((loc) => `<option value="${esc(loc)}" ${filters.location === loc ? 'selected' : ''}>${esc(loc)}</option>`).join('')}
         </select>
       </label>
-      <label class="field"><span>散布場所</span><input name="field" value="${esc(filters.field)}" placeholder="例：第1ほ場" autocomplete="off"></label>
+      <label class="field"><span>散布場所</span><select name="field">${fieldOptionsHtml(filters.field, { allLabel: 'すべて' })}</select></label>
       <label class="field"><span>状態</span>
         <select name="status">
           <option value="">すべて</option>
@@ -1925,8 +1965,9 @@ async function viewSprayForm(root, params, id) {
   const usedTypes = Array.from(new Set(lots.map((l) => typeOfLot(l)).filter(Boolean)));
 
   // 散布場所・対象作物の選択肢（既存値が候補外ならその値も残す）
-  const curField = String(editing?.record.field_name || '');
-  const fieldOptions = curField && !SPRAY_FIELDS.includes(curField) ? [curField, ...SPRAY_FIELDS] : [...SPRAY_FIELDS];
+  const curField = canonField(editing?.record.field_name || '');
+  registerFields([editing?.record.field_name]);
+  const fieldOptions = fieldList();
   const curCrop = cropOf(editing?.record);
   const cropOptions = curCrop && !TARGET_CROPS.includes(curCrop) ? [curCrop, ...TARGET_CROPS] : [...TARGET_CROPS];
 
@@ -2570,7 +2611,11 @@ async function viewUsage(root, params, id) {
     from: params.from || '', to: params.to || '',
     product: params.product || '', worker: params.worker || '', field: params.field || '',
   };
-  const list = await db.fetchUsage(filters);
+  const rawUsage = await db.fetchUsage({ ...filters, field: '' });
+  registerFields(rawUsage.map((u) => u.field_name));
+  const list = filters.field
+    ? rawUsage.filter((u) => canonField(u.field_name) === filters.field)
+    : rawUsage;
   if (id !== state.renderId) return;
 
   root.innerHTML = `
@@ -2595,7 +2640,7 @@ async function viewUsage(root, params, id) {
           ${STORAGE_LOCATIONS.map((loc) => `<option value="${esc(loc)}" ${filters.location === loc ? 'selected' : ''}>${esc(loc)}</option>`).join('')}
         </select>
       </label>
-      <label class="field"><span>散布場所</span><input name="field" value="${esc(filters.field)}" placeholder="第1ほ場"></label>
+      <label class="field"><span>散布場所</span><select name="field">${fieldOptionsHtml(filters.field, { allLabel: 'すべて' })}</select></label>
       <div class="filter-actions">
         <button class="btn btn-sm btn-primary" type="submit">絞り込む</button>
         <a class="btn btn-sm btn-ghost" href="#/usage">解除</a>
@@ -2744,7 +2789,12 @@ async function viewUsageNew(root, params, id) {
           <label class="field"><span>使用年月日<span class="req">必須</span></span>
             <input type="date" name="usage_date" required value="${todayISO()}" max="${todayISO()}">
           </label>
-          <label class="field"><span>散布場所</span><input name="field_name" maxlength="80" placeholder="例：第1ほ場 ハウスA"></label>
+          <label class="field"><span>散布場所</span>
+            <select name="field_name">
+              <option value="">— 選択 —</option>
+              ${fieldOptionsHtml('')}
+            </select>
+          </label>
           <label class="field"><span>作業者</span><input name="worker" maxlength="60" placeholder="例：佐藤 健一"></label>
           <label class="field"><span>確認者</span><input name="checker" maxlength="60" placeholder="例：鈴木 美咲"></label>
           <label class="field"><span>作業前重量（${WEIGHT_UNIT}）<span class="req">必須</span></span>
@@ -2833,7 +2883,11 @@ async function viewLedger(root, params, id) {
     from: params.from || monthStart(), to: params.to || todayISO(),
     product: params.product || '', worker: params.worker || '', field: params.field || '',
   };
-  const list = await db.fetchLedger(filters);
+  const rawLedger = await db.fetchLedger({ ...filters, field: '' });
+  registerFields(rawLedger.map((u) => u.field_name));
+  const list = filters.field
+    ? rawLedger.filter((u) => canonField(u.field_name) === filters.field)
+    : rawLedger;
   if (id !== state.renderId) return;
   const ledgerSql = db.ledgerSqlText(filters);
   const ledgerSource = list.length ? list[0].source : 'v_ledger';
@@ -2841,6 +2895,7 @@ async function viewLedger(root, params, id) {
   const totalText = sumByUnit(list, (row) => qtyOf(row));
   const byDrug = new Map();
   const byType = new Map();
+  const byField = new Map();
   for (const row of list) {
     const key = row.product_name;
     const b = qtyOf(row);
@@ -2848,6 +2903,12 @@ async function viewLedger(root, params, id) {
     current.count += 1;
     current.units[b.unit] = (current.units[b.unit] || 0) + b.value;
     byDrug.set(key, current);
+
+    const fkey = canonField(row.field_name) || '（未設定）';
+    const f = byField.get(fkey) || { name: fkey, count: 0, units: {} };
+    f.count += 1;
+    f.units[b.unit] = (f.units[b.unit] || 0) + b.value;
+    byField.set(fkey, f);
 
     const tkey = row.chemical_type || UNCLASSIFIED;
     const t = byType.get(tkey) || { name: tkey, count: 0, units: {} };
@@ -2873,7 +2934,7 @@ async function viewLedger(root, params, id) {
       <label class="field"><span>期間（終了）</span><input type="date" name="to" value="${esc(filters.to)}"></label>
       <label class="field"><span>薬剤</span><input name="product" value="${esc(filters.product)}"></label>
       <label class="field"><span>作業者</span><input name="worker" value="${esc(filters.worker)}"></label>
-      <label class="field"><span>散布場所</span><input name="field" value="${esc(filters.field)}"></label>
+      <label class="field"><span>散布場所</span><select name="field">${fieldOptionsHtml(filters.field, { allLabel: 'すべて' })}</select></label>
       <div class="filter-actions">
         <button class="btn btn-sm btn-primary" type="submit">集計する</button>
         <a class="btn btn-sm btn-ghost" href="#/ledger">今月</a>
@@ -2919,6 +2980,22 @@ async function viewLedger(root, params, id) {
           </table>` : '<div class="empty">集計対象がありません。</div>'}
       </section>
     </div>
+
+    <section class="card">
+      <div class="card-head"><h3>散布場所別集計</h3><span class="hint">${byField.size} か所</span></div>
+      ${byField.size ? `
+        <table class="data compact">
+          <thead><tr><th>散布場所</th><th class="ta-r">回数</th><th class="ta-r">使用量</th></tr></thead>
+          <tbody>
+            ${Array.from(byField.values()).sort((a, z) => z.count - a.count).map((row) => `
+              <tr>
+                <td>${esc(row.name)}</td>
+                <td class="num">${row.count}</td>
+                <td class="num">${unitsText(row.units)}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>` : '<div class="empty">集計対象がありません。</div>'}
+    </section>
 
     <section class="card">
       <div class="card-head"><h3>薬剤種類別集計（単位別）</h3><span class="hint">${byType.size} 種類</span></div>

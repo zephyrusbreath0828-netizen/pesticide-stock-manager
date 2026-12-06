@@ -6,6 +6,20 @@
 /** 散布場所の選択肢（v1.7.6） */
 export const SPRAY_FIELDS = ['木沢', '神山'];
 
+/**
+ * 散布場所の表記ゆれを吸収する（v1.9.0）。
+ * 「神 山」「神山　」「神山ハウス」はすべて「神山」として扱う。
+ * 空白（半角・全角）を除去し、末尾の「ハウス」を落とした形が既知の場所と一致すればそれに寄せる。
+ */
+export function normalizeFieldName(name, known = []) {
+  const n = String(name ?? '').replace(/[\s\u3000]+/g, '');
+  if (!n) return '';
+  const base = n.replace(/ハウス$/, '');
+  if (known.includes(n)) return n;
+  if (base && known.includes(base)) return base;
+  return n;
+}
+
 /** 対象作物の選択肢（v1.7.6） */
 export const TARGET_CROPS = ['アッケシソウ', 'いちご', 'きのこ', 'トマト'];
 
@@ -15,7 +29,7 @@ export const STORAGE_LOCATIONS = ['神山', '木沢'];
 export const ALLOWED_EMAIL_DOMAIN = 'setolas.co.jp';
 
 /** アプリのバージョン（画面表示用） */
-export const APP_VERSION = '1.8.9';
+export const APP_VERSION = '1.9.0';
 export const APP_BUILD = '1.7.6';
 
 /** 在庫不足と判定する割合（購入時重量に対する現在在庫）。DB 側の 0.3 と揃える。 */
