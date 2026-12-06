@@ -55,7 +55,7 @@ function sumByUnit(list, pick) {
 }
 
 import { normalizeChemicalType, parseTypeFile, nameKey, lotKey, similarity, parseGhsFile } from './excel.js';
-import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
+import { printDocument, printHtml, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
 
 /* ---------------------------------------------------------------- 共通 */
@@ -1477,70 +1477,73 @@ function renderSpraySaveResult(el, result, header, extra) {
 
 /* ---------------------------------------------------------------- 帳票（防除用薬剤希釈倍率計算記録書） */
 /**
- * 帳票HTMLを組み立てる。画面（A4）と印刷で同じものを使う。
- * 投入薬量 = 散布液量 ÷ 希釈倍率 × 1000（mL / g）
+ * 帳票HTML（防除用薬剤希釈倍率計算記録書）。
+ * 画面の帳票プレビュー・詳細画面・使用履歴・台帳の PDF は、すべてこの1つの関数を使う。
+ * 投入薬量は保存値をそのまま表示し、再計算しない。単位は農薬マスターの unit（g / mL）。
  */
 function buildSheetDoc(record, details) {
-  const total = Number(record.total_spray_volume_l) || 0;
-  const list = (details || []).slice(0, MAX_SPRAY_ITEMS);
+  const rec = record || {};
+  const list = toDetailRows(details).slice(0, MAX_SPRAY_ITEMS);
+  const total = Number(rec.total_spray_volume_l) || 0;
+
   const rows = list.map((d, i) => {
-    const act = Number(d.actual_dilution) || 0;
-    const used = d.used_weight !== undefined && d.used_weight !== null && Number(d.used_weight) > 0
-      ? Number(d.used_weight)
-      : (act > 0 ? total / act : 0);
-    const dose = used * DOSE_FACTOR;
+    const used = d.base_used ?? d.used_weight ?? d.dose_ml ?? null;
+    const unit = baseUnitOf(d.base_unit || d.unit_raw || d.unit || 'g');
+    const stock = d.current_weight ?? d.stock_now ?? d.stock_kg ?? null;
     return `
       <tr>
         <td class="ta-c">${i + 1}</td>
         <td class="c-name">${esc(d.product_name || '')}</td>
         <td class="mono ta-c">${esc(d.lot_id || '')}</td>
-        <td class="ta-r">${d.standard_dilution ? num(d.standard_dilution, 0) : '—'}</td>
-        <td class="ta-r"><b>${act ? num(act, 0) : '—'}</b></td>
-        <td class="ta-c">${esc(String(d.usage_count || 1))}</td>
         <td class="ta-c">${esc(d.chemical_type || '—')}</td>
-        <td class="ta-r"><b>${dose ? num(dose, 1) : '—'}</b>${dose && d.unit ? ` <span class="ta-unit">${esc(d.unit)}</span>` : ''}</td>
+        <td class="ta-c">${esc(d.hazard_type || '—')}</td>
+        <td class="ta-r">${stock === null || stock === undefined ? '—' : `${fmtWeight(stock)} ${unit}`}</td>
+        <td class="ta-r">${d.standard_dilution ? num(d.standard_dilution, 0) : '—'}</td>
+        <td class="ta-r"><b>${d.actual_dilution ? num(d.actual_dilution, 0) : '—'}</b></td>
+        <td class="ta-c">${esc(String(d.usage_count || 1))}</td>
+        <td class="ta-r"><b>${used === null || used === undefined ? '—' : fmtWeight(used)}</b> <span class="ta-unit">${unit}</span></td>
       </tr>`;
   }).join('');
 
-  const sumDose = list.reduce((acc, d) => {
-    const act = Number(d.actual_dilution) || 0;
-    const used = Number(d.used_weight) > 0 ? Number(d.used_weight) : (act > 0 ? total / act : 0);
-    return acc + used * DOSE_FACTOR;
-  }, 0);
-
-  const blank = MAX_SPRAY_ITEMS - list.length;
-  const blanks = Array.from({ length: Math.max(blank, 0) }, (_, i) => `
+  const blanks = Array.from({ length: Math.max(MAX_SPRAY_ITEMS - list.length, 0) }, (_, i) => `
       <tr class="is-blank">
         <td class="ta-c">${list.length + i + 1}</td>
-        <td class="c-name"></td><td></td><td></td><td></td><td></td><td></td><td></td>
+        <td class="c-name"></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
       </tr>`).join('');
 
-  const status = record.status || '下書き';
+  const sums = new Map();
+  for (const d of list) {
+    const v = d.base_used ?? d.used_weight ?? d.dose_ml;
+    if (v === null || v === undefined) continue;
+    const u = baseUnitOf(d.base_unit || d.unit_raw || d.unit || 'g');
+    sums.set(u, (sums.get(u) || 0) + Number(v));
+  }
+  const sumText = sums.size
+    ? [...sums.entries()].map(([u, v]) => `${fmtWeight(v)} ${u}`).join(' ／ ')
+    : '—';
 
   return `
     <div class="sheet-doc" id="sheetDoc">
       <div class="sheet-top">
         <div class="sheet-org">農薬在庫管理システム</div>
-        <div class="sheet-no">No. <span class="mono">${esc(record.record_no || '（未採番）')}</span></div>
+        <div class="sheet-no">No. <span class="mono">${esc(rec.record_no || '（未採番）')}</span></div>
       </div>
       <h1 class="sheet-title">防除用薬剤希釈倍率計算記録書</h1>
       <div class="sheet-sub">
-        <span>状態：<b>${esc(status)}</b></span>
-        <span>散布日：<b>${dateJP(record.spray_date)}</b></span>
+        <span>状態：<b>${esc(rec.status || '下書き')}</b></span>
+        <span>散布日：<b>${dateJP(rec.spray_date)}</b></span>
       </div>
 
       <table class="sheet-kv">
         <tbody>
+          <tr><th>散布場所</th><td colspan="3">${esc(rec.field_name || '—')}</td></tr>
           <tr>
-            <th>散布場所</th><td colspan="3">${esc(record.field_name || '—')}</td>
+            <th>対象作物</th><td>${esc(cropOf(rec)) || '—'}</td>
+            <th>散布液量</th><td class="ta-r"><b>${total ? num(total, 1) : '—'} L</b></td>
           </tr>
           <tr>
-            <th>対象作物</th><td>${esc(cropOf(record)) || '—'}</td>
-            <th>散布液総量</th><td class="ta-r"><b>${total ? num(total, 1) : '—'} L</b></td>
-          </tr>
-          <tr>
-            <th>作業者</th><td>${esc(record.worker || '—')}</td>
-            <th>確認者</th><td>${esc(record.checker || '—')}</td>
+            <th>作業者</th><td>${esc(rec.worker || '—')}</td>
+            <th>確認者</th><td>${esc(rec.checker || '—')}</td>
           </tr>
         </tbody>
       </table>
@@ -1551,29 +1554,31 @@ function buildSheetDoc(record, details) {
             <th class="w-no">No.</th>
             <th>薬剤名</th>
             <th class="w-lot">ロットID</th>
+            <th class="w-type">薬剤種類</th>
+            <th class="w-type">法規区分</th>
+            <th class="w-stock">現在在庫</th>
             <th class="w-dil">指定倍率</th>
             <th class="w-dil">希釈倍率<br><span class="th-sub">（実使用）</span></th>
             <th class="w-cnt">使用<br>回数</th>
-            <th class="w-type">薬剤種類</th>
             <th class="w-dose">投入薬量<br><span class="th-sub">（mL / g）</span></th>
           </tr>
         </thead>
         <tbody>
-          ${rows || ''}${blanks}
+          ${rows}${blanks}
         </tbody>
         <tfoot>
           <tr>
-            <td colspan="7" class="ta-r">投入薬量 合計</td>
-            <td class="ta-r"><b>${sumDose ? num(sumDose, 1) : '—'}</b></td>
+            <td colspan="9" class="ta-r">投入薬量 合計</td>
+            <td class="ta-r"><b>${sumText}</b></td>
           </tr>
         </tfoot>
       </table>
 
-      <p class="sheet-note">投入薬量 ＝ 散布液量 ÷ 希釈倍率 × 1000（mL または g）</p>
+      <p class="sheet-note">投入薬量は保存値をそのまま表示しています（散布液量 ÷ 希釈倍率 × 1000、単位は農薬マスターの g / mL）。</p>
 
       <table class="sheet-kv">
         <tbody>
-          <tr><th>備考</th><td>${esc(record.remarks || '—')}</td></tr>
+          <tr><th>備考</th><td>${esc(rec.remarks || '—')}</td></tr>
         </tbody>
       </table>
 
@@ -1587,6 +1592,41 @@ function buildSheetDoc(record, details) {
         <span>この帳票は農薬在庫管理システム v${esc(APP_VERSION)} が出力しました。</span>
       </div>
     </div>`;
+}
+
+/* ---------------------------------------------------------------- 帳票PDF（v1.8.6） */
+/** 記録IDから帳票を印刷。データが無ければ「帳票データがありません」を印刷する */
+async function printSpraySheetById(id) {
+  const root = printHtml('<p class="print-empty">帳票データを読み込んでいます…</p>');
+  void root;
+  try {
+    const { record, details } = await db.fetchSprayRecord(id);
+    const list = toDetailRows(details);
+    const doc = record ? buildSheetDoc(record, list) : '';
+    const dateKey = String(record?.spray_date || todayISO()).replace(/-/g, '');
+    printHtml(doc || '<p class="print-empty">帳票データがありません</p>', {
+      fileName: record ? `防除記録_${dateKey}_${record.record_no || '未採番'}` : '防除記録',
+    });
+    console.log('[print] 帳票出力', { record_no: record?.record_no, 明細: list.length });
+  } catch (err) {
+    console.error('[print] 帳票の取得に失敗', err);
+    printHtml('<p class="print-empty">帳票データがありません</p>');
+    toast(`帳票を取得できませんでした：${err.message}`, 'err');
+  }
+}
+
+/** 記録番号から帳票を印刷（使用履歴・台帳の記録番号クリック用） */
+async function printSpraySheetByRecordNo(recordNo) {
+  if (!recordNo) { toast('記録番号がありません。', 'err'); return; }
+  try {
+    const list = await db.fetchSprayList({});
+    const rowsList = Array.isArray(list) ? list : (list.rows || []);
+    const hit = rowsList.find((r) => r.record_no === recordNo);
+    if (!hit) { toast(`${recordNo} が見つかりません。`, 'err'); return; }
+    await printSpraySheetById(hit.id);
+  } catch (err) {
+    toast(`帳票を取得できませんでした：${err.message}`, 'err');
+  }
 }
 
 let _sheetPrevTitle = null;
@@ -1650,8 +1690,13 @@ function openSheetPreview(record, details) {
     if (!btn) return;
     const kind = btn.dataset.sheet;
     if (kind === 'close') close();
-    else if (kind === 'print') printSheet(fileName, false);
-    else if (kind === 'pdf') printSheet(fileName, true);
+    else {
+      // 帳票プレビューも印刷専用テンプレート（#printRoot / #printArea）で出力する
+      const list = toDetailRows(details);
+      const doc = buildSheetDoc(record, list);
+      if (kind === 'pdf') toast('印刷画面で「送信先：PDFに保存」を選んでください。ファイル名は自動で入ります。');
+      printHtml(doc || '<p class="print-empty">帳票データがありません</p>', { fileName });
+    }
   });
   document.addEventListener('keydown', onKey);
 }
@@ -2178,6 +2223,8 @@ async function viewSprayForm(root, params, id) {
         used_weight: act > 0 && total > 0 ? Math.round((total * DOSE_FACTOR / act) * 1000) / 1000 : 0,
         stock_kg: lot ? stockKgOf(lot) : 0,
         unit: lot ? unitOfLot(lot) : '',
+        hazard_type: lot ? (lot.hazard_type || '') : '',
+        current_weight: lot ? (lot.current_weight ?? null) : null,
       });
     }
     return {
@@ -2643,7 +2690,8 @@ async function openUsage(usageId) {
         ${usage.record_no ? `<a href="#" class="link-cell" data-spray-detail-by-no="${esc(usage.record_no)}">${esc(usage.record_no)} の防除記録詳細を開く</a>` : ''}
         修正・削除は防除記録側で行ってください。</p>
       <div class="form-actions">
-        <a class="btn btn-primary" href="#/spray" data-close>防除記録一覧へ</a>
+        <button class="btn btn-primary" type="button" data-action="print-sheet-no" data-no="${esc(usage.record_no || '')}">PDFとして保存（印刷）</button>
+        <a class="btn" href="#/spray" data-close>防除記録一覧へ</a>
       </div>` : `
       <form class="inline-form" id="usageEdit">
         <label class="field"><span>使用量（${WEIGHT_UNIT}）</span>
@@ -3856,13 +3904,13 @@ document.addEventListener('click', async (event) => {
 
   const printBtn = event.target.closest('[data-action="print-sheet"]');
   if (printBtn) {
-    const { record, details } = await db.fetchSprayRecord(printBtn.dataset.id);
-    printDocument({
-      title: '防除用薬剤希釈倍率計算記録書',
-      subtitle: `${record.record_no} ／ ${dateJP(record.spray_date)} ／ ${record.field_name}${cropOf(record) ? ` ${cropOf(record)}` : ''}`,
-      html: sheetHtml(record, details).replace(/^<div class="sheet">|<\/div>$/g, ''),
-      landscape: true,
-    });
+    await printSpraySheetById(printBtn.dataset.id);
+    return;
+  }
+
+  const printNoBtn = event.target.closest('[data-action="print-sheet-no"]');
+  if (printNoBtn) {
+    await printSpraySheetByRecordNo(printNoBtn.dataset.no);
     return;
   }
 

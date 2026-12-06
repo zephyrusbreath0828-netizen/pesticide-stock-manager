@@ -96,22 +96,59 @@ function tableHtml(columns, rows, { align = [] } = {}) {
   return `<table class="print-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
+/** 印刷専用ルート（body 直下に1つだけ置く）。画面には出さず、印刷時のみ表示する。 */
+export function printRoot() {
+  let root = document.getElementById('printRoot');
+  if (!root) {
+    root = document.createElement('div');
+    root.id = 'printRoot';
+    root.className = 'print-root';
+    root.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(root);
+  }
+  return root;
+}
+
 /**
- * 印刷（= PDF保存）用のドキュメントを組み立てて印刷ダイアログを開く。
- * html を渡すとその HTML をそのまま刷る（防除記録の記録書など）。
+ * html を #printArea に入れて印刷（= PDF保存）する。
+ * 画面のボタンやモーダルは印刷対象外（CSS の @media print で body 直下の .print-root 以外を隠す）。
  */
+export function printHtml(html, { fileName = '' } = {}) {
+  const root = printRoot();
+  root.innerHTML = `<div id="printArea" class="print-area">${html || '<p class="print-empty">帳票データがありません</p>'}</div>`;
+  if (fileName) {
+    const prev = document.title;
+    document.title = String(fileName).replace(/\.pdf$/i, '');
+    window.addEventListener('afterprint', () => { document.title = prev; }, { once: true });
+  }
+  document.body.classList.add('is-printing');
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    document.body.classList.remove('is-printing');
+    window.removeEventListener('afterprint', cleanup);
+    setTimeout(() => {
+      if (!document.body.classList.contains('is-printing')) root.innerHTML = '';
+    }, 1500);
+  };
+  window.addEventListener('afterprint', cleanup);
+  setTimeout(() => {
+    window.print();
+    setTimeout(cleanup, 2000);
+  }, 120);
+}
+
+/** 表組みの帳票（台帳・一覧のPDF） */
 export function printDocument({
   title, subtitle = '', meta = [], columns = [], rows = [], html = '',
   landscape = false, align = [], note = '',
 }) {
-  const doc = document.getElementById('printDoc');
-  if (!doc) return;
-
   const metaHtml = meta.length
     ? `<div class="print-meta">${meta.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div>`
     : '';
 
-  doc.innerHTML = `
+  printHtml(`
     <div class="print-sheet${landscape ? ' is-landscape' : ''}">
       <header class="print-head">
         <div>
@@ -125,22 +162,7 @@ export function printDocument({
       ${note ? `<p class="print-note">${esc(note)}</p>` : ''}
       <footer class="print-foot">
         <span>出力日：${dateJP()}</span>
-        <span>${esc(document.title || '農薬在庫管理システム')} ／ v1.1.1</span>
+        <span>${esc(document.title || '農薬在庫管理システム')}</span>
       </footer>
-    </div>`;
-
-  document.body.classList.add('is-printing');
-  let cleaned = false;
-  const cleanup = () => {
-    if (cleaned) return;
-    cleaned = true;
-    document.body.classList.remove('is-printing');
-    window.removeEventListener('afterprint', cleanup);
-    setTimeout(() => { if (!document.body.classList.contains('is-printing')) doc.innerHTML = ''; }, 1200);
-  };
-  window.addEventListener('afterprint', cleanup);
-  setTimeout(() => {
-    window.print();
-    setTimeout(cleanup, 1500);
-  }, 80);
+    </div>`);
 }

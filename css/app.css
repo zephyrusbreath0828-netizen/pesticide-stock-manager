@@ -1234,3 +1234,31 @@ body.is-locked { overflow: hidden; }
 tr.is-click { cursor: pointer; }
 tr.is-click:hover td { background: #F3F7F5; }
 tr.is-click:hover .link-cell { color: var(--signal); }
+
+
+/* ---------------------------------------------------------------- 印刷専用テンプレート（v1.8.6）
+   画面には出さない。印刷時のみ body 直下の .print-root を表示し、
+   それ以外（モーダル・ナビ・ボタン類）はすべて印刷対象から外す。 */
+.print-root { display: none; }
+.print-root .print-area { background: #fff; color: #111; }
+.print-root .print-empty { padding: 40mm 0; text-align: center; font-size: 14px; letter-spacing: .06em; color: #444; }
+
+@media print {
+  @page { size: A4 portrait; margin: 12mm; }
+  html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; }
+  body > * { display: none !important; }
+  body > .print-root { display: block !important; }
+  .print-root, .print-root .print-area { display: block !important; position: static !important; }
+  .print-root .sheet-doc {
+    width: auto !important; max-width: none !important; margin: 0 !important;
+    padding: 0 !important; border: 0 !important; box-shadow: none !important; background: #fff !important;
+  }
+  .print-root button, .print-root .btn, .print-root .sheet-toolbar, .print-root .no-print { display: none !important; }
+  .print-root .sheet-table th, .print-root .sheet-table thead th {
+    background: #F2F2F2 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .print-root tr, .print-root .sheet-sign { break-inside: avoid; }
+  .print-root thead { display: table-header-group; }
+  .print-root .sheet-title { font-size: 17px !important; }
+  #printDoc { display: none !important; }
+}
