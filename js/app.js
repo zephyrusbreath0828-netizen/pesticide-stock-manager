@@ -1330,7 +1330,7 @@ document.addEventListener('click', async (event) => {
   saveBtn.disabled = true;
   try {
     await db.setAdminPassword(cur.value, value);
-    okEl.textContent = '管理者パスワードを保存しました（bcrypt ハッシュ）。';
+    okEl.textContent = '管理者パスワードを更新しました';
     okEl.hidden = false;
     cur.value = ''; next.value = ''; conf.value = '';
     const st = await db.adminPasswordStatus().catch(() => null);
@@ -2309,7 +2309,11 @@ function sheetHtml(record, details) {
 async function openSpray(id) {
   const { record, details } = await db.fetchSprayRecord(id);
   openModal(`防除記録 ${record.record_no}`, `
-    ${sheetHtml(record, details)}
+    ${sprayDetailHtml(record, details)}
+    <details class="save-debug" style="margin-top:12px">
+      <summary>帳票（希釈倍率計算記録書）を表示</summary>
+      ${sheetHtml(record, details)}
+    </details>
     <div class="form-actions">
       <button class="btn btn-primary" type="button" data-action="print-sheet" data-id="${esc(record.id)}">PDFとして保存（印刷）</button>
       <a class="btn" href="#/spray/new?id=${encodeURIComponent(record.id)}" data-close>修正する</a>
@@ -2317,6 +2321,129 @@ async function openSpray(id) {
     </div>
     <p class="hint" style="margin-top:8px">この記録を修正・削除すると、使用履歴の再生成と在庫の再計算が自動で行われます。</p>
   `, { wide: true });
+}
+
+
+/* ---------------------------------------------------------------- 防除記録の詳細（v1.8.3） */
+function sprayDetailHtml(record, details) {
+  const rows = (details || []).map((d) => {
+    const used = d.used_weight ?? d.usage_stock_qty ?? d.dose_total ?? d.dose_ml;
+    const qty = used === null || used === undefined ? '—' : `${num(used, 3)}${esc(d.unit || d.source_unit || '')}`;
+    return `
+      <tr>
+        <td><strong>${esc(d.product_name)}</strong><span class="sub-mono">${esc(d.chemical_type) || '—'}</span></td>
+        <td class="mono">${esc(d.lot_id) || '—'}</td>
+        <td class="ta-r">${qty}</td>
+        <td class="ta-r">${d.actual_dilution ? `${num(d.actual_dilution, 0)} 倍` : '—'}</td>
+        <td>${sprayStatusChip(d.status || record.status)}</td>
+      </tr>`;
+  }).join('');
+
+  return `
+    <div class="kv-grid">
+      <div><span>記録番号</span><b class="mono">${esc(record.record_no)}</b></div>
+      <div><span>散布日</span><b>${dateJP(record.spray_date)}</b></div>
+      <div><span>散布場所</span><b>${esc(record.field_name) || '—'}</b></div>
+      <div><span>作業者</span><b>${esc(record.worker) || '—'}</b></div>
+      <div><span>確認者</span><b>${esc(record.checker) || '—'}</b></div>
+      <div><span>対象作物</span><b>${esc(cropOf(record)) || '—'}</b></div>
+      <div><span>散布液量</span><b>${num(record.total_spray_volume_l, 1)} L</b></div>
+      <div><span>状態</span><b>${sprayStatusChip(record.status)}</b></div>
+    </div>
+    <h4 class="sub-head">使用薬剤 ${(details || []).length} 件</h4>
+    <div class="save-scroll">
+      <table class="mini-table">
+        <thead><tr><th>農薬名</th><th>ロットID</th><th class="ta-r">使用量</th><th class="ta-r">倍率</th><th>状態</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="5">明細がありません</td></tr>'}</tbody>
+      </table>
+    </div>`;
+}
+
+/** 台帳の明細行（記録番号のみ）から防除記録の詳細を開く */
+async function openSprayByRecordNo(recordNo) {
+  if (!recordNo) return;
+  try {
+    const list = await db.fetchSprayList({});
+    const hit = (list.rows || list || []).find((r) => r.record_no === recordNo);
+    if (!hit) { toast(`${recordNo} の防除記録が見つかりません。`, 'err'); return; }
+    await openSpray(hit.id);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+/** 薬剤名から農薬詳細（ロット一覧・GHS・在庫・使用履歴）を開く */
+async function openProduct(productName) {
+  if (!productName) return;
+  const [detail, usages] = await Promise.all([
+    db.fetchInventoryDetailed({}).catch(() => ({ rows: [] })),
+    db.fetchUsage({ product: productName }).catch(() => []),
+  ]);
+  const lots = (detail.rows || []).filter((r) => r.product_name === productName);
+  if (!lots.length) { toast(`${productName} の農薬情報が見つかりません。`, 'err'); return; }
+
+  const head = lots[0];
+  const cur = lots.reduce((a, r) => a + Number(r.current_weight || 0), 0);
+  const ini = lots.reduce((a, r) => a + Number(r.initial_weight || 0), 0);
+  const unit = head.source_unit || head.container_unit || WEIGHT_UNIT;
+  const ghs = [];
+  for (let i = 1; i <= 9; i += 1) {
+    const v = head[`ghs_${i}`];
+    if (v && String(v).trim()) ghs.push(String(v).trim());
+  }
+
+  const lotRows = lots.map((r) => `
+    <tr class="is-click" data-open-lot="${esc(r.id)}">
+      <td class="mono link-cell">${esc(r.lot_id)}</td>
+      <td class="num">${num(r.current_weight, 3)}${esc(unit)}</td>
+      <td class="num">${num(r.initial_weight, 3)}${esc(unit)}</td>
+      <td>${esc(r.storage_location) || '—'}</td>
+      <td class="mono">${dateJP(r.expiry_date)}</td>
+      <td>${statusChip(r.status)}</td>
+    </tr>`).join('');
+
+  const usageRows = (usages || []).slice(0, 12).map((u) => `
+    <tr>
+      <td class="mono">${dateJP(u.usage_date)}</td>
+      <td class="mono">${esc(u.lot_id) || '—'}</td>
+      <td>${esc(u.field_name) || '—'}</td>
+      <td class="num">${num(u.used_weight, 3)}${esc(u.unit || '')}</td>
+      <td class="mono">${esc(u.record_no) || '—'}</td>
+    </tr>`).join('');
+
+  openModal(`農薬詳細 ${productName}`, `
+    <div class="lot-preview">
+      <strong>${esc(productName)}</strong>
+      <span class="chip" data-flag="low">${esc(head.chemical_type || UNCLASSIFIED)}</span>
+      ${head.hazard_type && head.hazard_type !== '未分類' ? `<span class="chip hazard-chip">${esc(head.hazard_type)}</span>` : '<span class="chem-none">法規区分 未分類</span>'}
+      <span class="spacer"></span>
+      <span class="muted">${lots.length} ロット</span>
+    </div>
+
+    <div class="kv-grid">
+      <div><span>農薬名</span><b>${esc(productName)}</b></div>
+      <div><span>薬剤種類</span><b>${esc(head.chemical_type || UNCLASSIFIED)}</b></div>
+      <div><span>法規区分</span><b>${esc(head.hazard_type || '未分類')}</b></div>
+      <div><span>現在在庫</span><b>${num(cur, 3)}${esc(unit)}</b></div>
+      <div><span>初期在庫</span><b>${num(ini, 3)}${esc(unit)}</b></div>
+      <div><span>保管場所</span><b>${esc(head.storage_location) || '—'}</b></div>
+      <div><span>有効期限</span><b>${lots.map((r) => dateJP(r.expiry_date)).filter(Boolean).join(' / ') || '—'}</b></div>
+      <div><span>GHSラベル</span><b>${ghs.length ? ghs.map((g) => `<span class="chip">${esc(g)}</span>`).join(' ') : '—'}</b></div>
+    </div>
+
+    <h4 class="sub-head">ロット一覧 ${lots.length} 件</h4>
+    <div class="save-scroll">
+      <table class="mini-table">
+        <thead><tr><th>ロットID</th><th class="ta-r">現在在庫</th><th class="ta-r">初期在庫</th><th>保管場所</th><th>有効期限</th><th>状態</th></tr></thead>
+        <tbody>${lotRows}</tbody>
+      </table>
+    </div>
+
+    <h4 class="sub-head">使用履歴 ${(usages || []).length} 件${(usages || []).length > 12 ? '（直近12件）' : ''}</h4>
+    <div class="save-scroll">
+      <table class="mini-table">
+        <thead><tr><th>使用年月日</th><th>ロットID</th><th>散布場所</th><th class="ta-r">使用量</th><th>防除記録番号</th></tr></thead>
+        <tbody>${usageRows || '<tr><td colspan="5">使用履歴はありません</td></tr>'}</tbody>
+      </table>
+    </div>`, { wide: true });
 }
 
 /* ---------------------------------------------------------------- 使用履歴一覧 */
@@ -2627,9 +2754,9 @@ async function viewLedger(root, params, id) {
             <thead><tr><th>使用年月日</th><th>品名</th><th>ロット番号</th><th>薬剤種類</th><th>散布場所</th><th>作業者</th><th class="ta-r">使用量</th><th>防除記録番号</th></tr></thead>
             <tbody>
               ${list.map((row) => `
-                <tr>
+                <tr class="${row.record_no ? 'is-click' : ''}" ${row.record_no ? `data-ledger-spray="${esc(row.record_no)}"` : ''}>
                   <td class="mono">${dateJP(row.usage_date)}</td>
-                  <td>${esc(row.product_name)}</td>
+                  <td><span class="link-cell" data-product-open="${esc(row.product_name)}">${esc(row.product_name)}</span></td>
                   <td class="mono">${esc(row.lot_id) || '—'}</td>
                   <td>${esc(row.chemical_type) || '—'}</td>
                   <td>${esc(row.field_name) || '—'}</td>
@@ -2650,7 +2777,7 @@ async function viewLedger(root, params, id) {
             <tbody>
               ${Array.from(byDrug.values()).sort((a, b) => b.used - a.used).map((row) => `
                 <tr>
-                  <td>${esc(row.name)}<span class="sub-mono">${esc(row.type || '')}</span></td>
+                  <td><span class="link-cell" data-product-open="${esc(row.name)}">${esc(row.name)}</span><span class="sub-mono">${esc(row.type || '')}</span></td>
                   <td class="num">${row.count}</td>
                   <td class="num">${num(row.used)}</td>
                 </tr>`).join('')}
@@ -3549,6 +3676,12 @@ document.addEventListener('click', async (event) => {
 
   const usageRow = event.target.closest('[data-open-usage]');
   if (usageRow) { openUsage(usageRow.dataset.openUsage); return; }
+
+  const productOpen = event.target.closest('[data-product-open]');
+  if (productOpen) { event.preventDefault(); openProduct(productOpen.dataset.productOpen); return; }
+
+  const ledgerSpray = event.target.closest('[data-ledger-spray]');
+  if (ledgerSpray) { openSprayByRecordNo(ledgerSpray.dataset.ledgerSpray); return; }
 
   if (event.target.closest('#modal [href^="#/"], [data-close]')) closeModal();
 

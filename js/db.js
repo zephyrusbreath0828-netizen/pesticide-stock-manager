@@ -1302,21 +1302,30 @@ export async function ensureAdminPassword() {
 
 export async function adminPasswordStatus() {
   const { data, error } = await supabase.rpc('admin_password_status');
-  if (error) throw new Error(toMessage(error));
+  if (error) throw new Error(missingRpc(error) || toMessage(error));
   return data || { configured: false };
 }
 
 export async function setAdminPassword(current, next) {
   const { data, error } = await supabase.rpc('set_admin_password', {
-    p_current: current || '', p_next: next,
+    p_current: current || '', p_next: next || '',
   });
-  if (error) throw new Error(toMessage(error));
+  if (error) throw new Error(missingRpc(error) || toMessage(error));
   return data;
+}
+
+/** PostgREST のスキーマキャッシュ未更新を、対処法の分かる文言に置き換える */
+function missingRpc(error) {
+  const msg = (error && error.message) || '';
+  if (/Could not find the function|schema cache/i.test(msg)) {
+    return 'この機能のSQLがまだデータベースにありません。Supabase SQL Editor で sql/fix_system_settings_v1.8.3.sql を実行してください（実行後に自動で再読み込みされます）。';
+  }
+  return '';
 }
 
 export async function verifyAdminPassword(password) {
   const { data, error } = await supabase.rpc('verify_admin_password', { p_password: password });
-  if (error) throw new Error(toMessage(error));
+  if (error) throw new Error(missingRpc(error) || toMessage(error));
   return data === true;
 }
 
@@ -1324,7 +1333,7 @@ export async function deleteSprayRecordAdmin(id, password) {
   const { data, error } = await supabase.rpc('delete_spray_record_admin', {
     p_id: id, p_password: password, p_ip: null,
   });
-  if (error) throw new Error(toMessage(error));
+  if (error) throw new Error(missingRpc(error) || toMessage(error));
   return data;
 }
 
@@ -1332,7 +1341,7 @@ export async function deleteUsageAdmin(id, password) {
   const { data, error } = await supabase.rpc('delete_usage_admin', {
     p_id: id, p_password: password, p_ip: null,
   });
-  if (error) throw new Error(toMessage(error));
+  if (error) throw new Error(missingRpc(error) || toMessage(error));
   return data;
 }
 

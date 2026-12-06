@@ -1226,3 +1226,11 @@ body.is-locked { overflow: hidden; }
 .del-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .del-done { margin: 6px 0 10px; font-size: 13px; display: flex; gap: 10px; align-items: baseline; }
 .admin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 12px; }
+
+/* ---------------------------------------------------------------- クリック可能なセル（v1.8.3） */
+.link-cell { cursor: pointer; color: var(--pine); font-weight: 600;
+  border-bottom: 1px dashed transparent; }
+.link-cell:hover { color: var(--signal); border-bottom-color: var(--signal); }
+tr.is-click { cursor: pointer; }
+tr.is-click:hover td { background: #F3F7F5; }
+tr.is-click:hover .link-cell { color: var(--signal); }
