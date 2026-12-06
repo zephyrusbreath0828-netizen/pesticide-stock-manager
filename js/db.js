@@ -1291,3 +1291,47 @@ export async function fetchSprayList(filters = {}) {
     sql: spraySqlText(f, source.startsWith('v_spray_record') ? 'v_spray_record' : 'spray_record'),
   };
 }
+
+
+/* ---------------------------------------------- 削除（管理者パスワード・v1.8.0） */
+export async function adminPasswordStatus() {
+  const { data, error } = await supabase.rpc('admin_password_status');
+  if (error) throw new Error(toMessage(error));
+  return data || { configured: false };
+}
+
+export async function setAdminPassword(current, next) {
+  const { data, error } = await supabase.rpc('set_admin_password', {
+    p_current: current || '', p_next: next,
+  });
+  if (error) throw new Error(toMessage(error));
+  return data;
+}
+
+export async function verifyAdminPassword(password) {
+  const { data, error } = await supabase.rpc('verify_admin_password', { p_password: password });
+  if (error) throw new Error(toMessage(error));
+  return data === true;
+}
+
+export async function deleteSprayRecordAdmin(id, password) {
+  const { data, error } = await supabase.rpc('delete_spray_record_admin', {
+    p_id: id, p_password: password, p_ip: null,
+  });
+  if (error) throw new Error(toMessage(error));
+  return data;
+}
+
+export async function deleteUsageAdmin(id, password) {
+  const { data, error } = await supabase.rpc('delete_usage_admin', {
+    p_id: id, p_password: password, p_ip: null,
+  });
+  if (error) throw new Error(toMessage(error));
+  return data;
+}
+
+export async function fetchDeleteLog(limit = 20) {
+  const { data, error } = await supabase.rpc('fetch_delete_log', { p_limit: limit });
+  if (error) throw new Error(toMessage(error));
+  return Array.isArray(data) ? data : (data || []);
+}

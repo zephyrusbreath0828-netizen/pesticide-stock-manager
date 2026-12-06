@@ -1175,6 +1175,170 @@ function sprayStatusOptions(current, { all = false } = {}) {
     .map((s) => `<option value="${esc(s)}" ${s === cur ? 'selected' : ''}>${esc(s)}</option>`).join('');
 }
 
+
+/* ---------------------------------------------------------------- 削除ダイアログ（v1.8.0） */
+/**
+ * 管理者パスワードを要求してから削除する。
+ * 削除後は「削除件数 / 復元在庫量 / 再集計件数」と監査ログIDを表示する。
+ */
+function openDeleteDialog({ kind, id, label }) {
+  const isSpray = kind === 'spray';
+  const overlay = document.createElement('div');
+  overlay.className = 'sheet-preview del-overlay';
+  overlay.innerHTML = `
+    <div class="del-dialog" role="dialog" aria-modal="true" aria-labelledby="delTitle">
+      <div class="del-head">
+        <h3 id="delTitle">${isSpray ? '防除記録の削除' : '使用履歴の削除'}</h3>
+        <button class="btn btn-sm btn-ghost" type="button" data-del-close>閉じる</button>
+      </div>
+      <div class="del-body">
+        <p class="del-target"><span>削除対象</span><b>${esc(label || '')}</b></p>
+        <ul class="del-list">
+          ${isSpray
+            ? '<li>防除記録（spray_record）</li><li>明細（spray_record_details）</li><li>使用履歴（pesticide_usage）</li>'
+            : '<li>使用履歴（pesticide_usage）</li>'}
+          <li>削除した使用量を在庫（current_weight）へ戻します</li>
+        </ul>
+        <form id="delForm" autocomplete="off">
+          <label class="field"><span>管理者パスワード</span>
+            <input type="password" name="password" required autocomplete="current-password" placeholder="管理者パスワード">
+          </label>
+          <label class="del-confirm"><input type="checkbox" name="agree" required> 削除すると元に戻せません。実行します。</label>
+          <p class="form-error" id="delError" hidden></p>
+          <div class="del-actions">
+            <button class="btn btn-danger" type="submit">削除する</button>
+            <button class="btn btn-ghost" type="button" data-del-close>キャンセル</button>
+          </div>
+        </form>
+        <div id="delResult" hidden></div>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  document.body.classList.add('is-locked');
+
+  const close = () => {
+    overlay.remove();
+    document.body.classList.remove('is-locked');
+  };
+  overlay.addEventListener('click', (event) => {
+    if (event.target === overlay || event.target.closest('[data-del-close]')) close();
+  });
+
+  const form = overlay.querySelector('#delForm');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const errEl = overlay.querySelector('#delError');
+    const out = overlay.querySelector('#delResult');
+    errEl.hidden = true;
+    const pw = form.password.value;
+    if (!pw) { errEl.textContent = '管理者パスワードを入力してください。'; errEl.hidden = false; return; }
+
+    const btn = form.querySelector('button[type="submit"]');
+    btn.disabled = true;
+    btn.textContent = '削除しています…';
+    try {
+      const res = isSpray
+        ? await db.deleteSprayRecordAdmin(id, pw)
+        : await db.deleteUsageAdmin(id, pw);
+      const restored = Array.isArray(res.restored) ? res.restored : [];
+      const rowsHtml = restored.map((r) => `
+        <tr>
+          <td>${esc(r.product_name || '')}</td>
+          <td class="mono">${esc(r.lot_id || '')}</td>
+          <td class="num">${num(r.before, 3)}${esc(r.unit || '')}</td>
+          <td class="num">→</td>
+          <td class="num"><b>${num(r.after, 3)}${esc(r.unit || '')}</b></td>
+          <td class="num">+${num(r.restored, 3)}${esc(r.unit || '')}</td>
+        </tr>`).join('');
+      out.hidden = false;
+      out.innerHTML = `
+        <div class="del-done">
+          <strong>削除しました。</strong>
+          ${res.record_no ? `<span class="mono">${esc(res.record_no)}</span>` : ''}
+        </div>
+        <ul class="save-check">
+          <li><b class="ok">✓</b><span>削除件数</span><em>${Number(res.deleted_records || 0)}件（使用履歴 ${Number(res.deleted_usage || 0)}件・明細 ${Number(res.deleted_details || 0)}件）</em></li>
+          <li><b class="ok">✓</b><span>復元在庫量</span><em>${restored.length}件</em></li>
+          <li><b class="ok">✓</b><span>再集計件数</span><em>${Number(res.recalc_rows || 0)}件</em></li>
+        </ul>
+        ${rowsHtml ? `
+          <div class="save-scroll">
+            <table class="mini-table">
+              <thead><tr><th>農薬名</th><th>ロット</th><th class="ta-r">削除前</th><th></th><th class="ta-r">復元後</th><th class="ta-r">復元量</th></tr></thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>` : ''}
+        <details class="save-debug">
+          <summary>デバッグ情報</summary>
+          <dl>
+            <dt>削除件数</dt><dd>${Number(res.deleted_records || 0) + Number(res.deleted_usage || 0)}</dd>
+            <dt>復元在庫量</dt><dd>${restored.length}</dd>
+            <dt>再集計件数</dt><dd>${Number(res.recalc_rows || 0)}</dd>
+            <dt>監査ログID</dt><dd class="mono">${esc(String(res.audit_log_id ?? '—'))}</dd>
+            <dt>IP</dt><dd class="mono">${esc(res.ip || '—')}</dd>
+          </dl>
+        </details>
+        <div class="del-actions">
+          <button class="btn btn-primary" type="button" data-del-close>閉じる</button>
+        </div>`;
+      form.hidden = true;
+      toast(isSpray ? '防除記録を削除し、在庫を復元しました。' : '使用履歴を削除し、在庫を復元しました。');
+      // 台帳・一覧を再取得（再集計）
+      setTimeout(() => { if (state.session) route(); }, 900);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+      btn.disabled = false;
+      btn.textContent = '削除する';
+    }
+  });
+}
+
+/** 画面全体のクリック（削除ボタン・管理者パスワード保存） */
+document.addEventListener('click', async (event) => {
+  const delSpray = event.target.closest('[data-del-spray]');
+  const delUsage = event.target.closest('[data-del-usage]');
+  if (delSpray) {
+    event.preventDefault();
+    openDeleteDialog({ kind: 'spray', id: delSpray.dataset.delSpray, label: delSpray.dataset.delLabel });
+    return;
+  }
+  if (delUsage) {
+    event.preventDefault();
+    openDeleteDialog({ kind: 'usage', id: delUsage.dataset.delUsage, label: delUsage.dataset.delLabel });
+    return;
+  }
+
+  const saveBtn = event.target.closest('[data-admin-pw-save]');
+  if (!saveBtn) return;
+
+  const cur = $('#adminPwCurrent');
+  const next = $('#adminPwNext');
+  const conf = $('#adminPwConfirm');
+  const errEl = $('#adminPwError');
+  const okEl = $('#adminPwOk');
+  errEl.hidden = true;
+  okEl.hidden = true;
+  const value = next.value;
+  if (value.length < 8) { errEl.textContent = 'パスワードは8文字以上にしてください。'; errEl.hidden = false; return; }
+  if (value !== conf.value) { errEl.textContent = '確認用のパスワードが一致しません。'; errEl.hidden = false; return; }
+  saveBtn.disabled = true;
+  try {
+    await db.setAdminPassword(cur.value, value);
+    okEl.textContent = '管理者パスワードを保存しました（bcrypt ハッシュ）。';
+    okEl.hidden = false;
+    cur.value = ''; next.value = ''; conf.value = '';
+    const st = await db.adminPasswordStatus().catch(() => null);
+    const el = $('#adminPwStatus');
+    if (el && st) el.textContent = `設定済み${st.updated_at ? `（更新 ${fmtDateTime(st.updated_at)}）` : ''}`;
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.hidden = false;
+  } finally {
+    saveBtn.disabled = false;
+  }
+});
+
 /* ---------------------------------------------------------------- 保存結果（v1.7.7） */
 /**
  * 保存処理の実行ログ・生成件数・在庫の前後・デバッグ情報を表示する。
@@ -1511,7 +1675,11 @@ async function viewSpray(root, params, id) {
                 <td data-label="作業者/確認者">${esc(r.worker) || '—'}<span class="sub-mono">確認 ${esc(r.checker) || '—'}</span></td>
                 <td data-label="使用薬剤">${esc(r.product_names || '—')}<span class="sub-mono">${r.detail_count} 薬剤</span></td>
                 <td data-label="散布液量" class="num">${num(r.total_spray_volume_l, 1)} L</td>
-                <td class="ta-r"><button class="btn btn-sm btn-ghost" type="button" data-sheet-record="${esc(r.id)}">帳票</button></td>
+                <td class="ta-r">
+                  <button class="btn btn-sm btn-ghost" type="button" data-sheet-record="${esc(r.id)}">帳票</button>
+                  <button class="btn btn-sm btn-ghost btn-del" type="button" data-del-spray="${esc(r.id)}"
+                    data-del-label="${esc(`${r.record_no} ${dateJP(r.spray_date)} ${r.product_names || ''}`)}">削除</button>
+                </td>
               </tr>`).join('')}
           </tbody>
         </table>` : '<div class="empty">防除記録がありません。<a href="#/spray/new">1件目を作成する</a></div>'}
@@ -2188,7 +2356,7 @@ async function viewUsage(root, params, id) {
       ${list.length ? `
         <table class="data">
           <thead>
-            <tr><th>使用年月日</th><th>ロットID</th><th>品名</th><th>散布場所</th><th>作業者 / 確認者</th><th class="ta-r">投入薬量</th><th class="ta-r">在庫量</th></tr>
+            <tr><th>使用年月日</th><th>ロットID</th><th>品名</th><th>散布場所</th><th>作業者 / 確認者</th><th class="ta-r">投入薬量</th><th class="ta-r">在庫量</th><th class="ta-r">操作</th></tr>
           </thead>
           <tbody>
             ${list.map((u) => `
@@ -2200,6 +2368,9 @@ async function viewUsage(root, params, id) {
                 <td data-label="作業者">${esc(u.worker) || '—'}<span class="sub-mono">確認 ${esc(u.checker) || '—'}</span></td>
                 <td data-label="投入薬量" class="num">${num(u.used_weight)}${u.actual_dilution ? `<span class="sub-mono">${num(u.actual_dilution, 0)}倍</span>` : ''}</td>
                 <td data-label="在庫量" class="num">${num(u.stock_after)}</td>
+                <td class="ta-r"><button class="btn btn-sm btn-ghost btn-del" type="button"
+                  data-del-usage="${esc(u.id)}"
+                  data-del-label="${esc(`${dateJP(u.usage_date)} ${u.product_name} ${num(u.used_weight)}`)}">削除</button></td>
               </tr>`).join('')}
           </tbody>
         </table>` : '<div class="empty">条件に合う使用履歴がありません。</div>'}
@@ -3114,6 +3285,7 @@ async function viewAdmin(root, params, id) {
   }
 
   const isAdmin = status.is_admin === true;
+  const pw = await db.adminPasswordStatus().catch(() => null);
 
   root.innerHTML = `
     <div class="page-head">
@@ -3142,6 +3314,30 @@ async function viewAdmin(root, params, id) {
         <input type="file" id="bkFile" accept=".json,application/json" hidden>
         <span class="hint">復元すると使用履歴・在庫・防除記録の集計が自動で再計算されます。</span>
       </div>
+    </section>
+
+    <section class="card" id="adminSecurity">
+      <div class="card-head"><h3>管理者設定 — 管理者パスワード</h3><span class="hint">削除の実行に必要</span></div>
+      <p class="hint" id="adminPwStatus">${pw && pw.configured
+      ? `設定済み${pw.updated_at ? `（更新 ${esc(fmtDateTime(pw.updated_at))}）` : ''}`
+      : '未設定です。削除機能を使う前に設定してください。'}</p>
+      <div class="admin-grid">
+        <label class="field"><span>現在のパスワード（未設定なら空欄）</span>
+          <input type="password" id="adminPwCurrent" autocomplete="new-password" placeholder="未設定の場合は空欄">
+        </label>
+        <label class="field"><span>新しいパスワード（8文字以上）</span>
+          <input type="password" id="adminPwNext" autocomplete="new-password" placeholder="8文字以上">
+        </label>
+        <label class="field"><span>新しいパスワード（確認）</span>
+          <input type="password" id="adminPwConfirm" autocomplete="new-password" placeholder="もう一度入力">
+        </label>
+      </div>
+      <div class="bk-actions">
+        <button class="btn btn-primary" type="button" data-admin-pw-save ${isAdmin ? '' : 'disabled'}>管理者パスワードを保存</button>
+        <span class="hint">bcrypt でハッシュ化して保存します（平文は保存しません）。</span>
+      </div>
+      <p class="form-error" id="adminPwError" hidden></p>
+      <p class="form-ok" id="adminPwOk" hidden></p>
     </section>
 
     <section class="card">
