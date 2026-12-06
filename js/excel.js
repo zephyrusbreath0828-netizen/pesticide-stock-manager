@@ -309,6 +309,11 @@ export function parseSheet(XLSX, workbook) {
       const v = pick(key);
       return v === null || v === undefined ? '' : String(v).trim();
     };
+    // v1.8.4 取込時に kg → g、L → mL へ換算して保存する（表示も g / mL に統一）
+    const baseU = (u) => (u === 'kg' ? 'g' : u === 'L' ? 'mL' : u);
+    const baseV = (v, u) => (v === null || v === undefined ? v
+      : (u === 'kg' || u === 'L') ? round3(Number(v) * 1000) : v);
+
     // 容器記載重量/容量の右隣に単位（g / ml / L 等）が入っている
     const unitOf = (key) => {
       if (cols[key] === undefined) return '';
@@ -350,8 +355,8 @@ export function parseSheet(XLSX, workbook) {
         chemical_type: normalizeChemicalType(text('chemical_type')),
         hazard_type: normalizeHazardType(text('hazard_type')),
         business_office: text('business_office'),
-        container_volume: toNumber(text('container_volume')),
-        container_unit: unitOf('container_volume'),
+        container_volume: baseV(toNumber(text('container_volume')), unitOf('container_volume')),
+        container_unit: baseU(unitOf('container_volume')),
         inventory_date: toISODate(text('inventory_date'), XLSX) || null,
         purchaser: text('purchaser'),
         registration_no: text('registration_no'),
@@ -381,8 +386,8 @@ export function parseSheet(XLSX, workbook) {
         container_type: text('container_type'),
         arrival_date: arrival || '',
         expiry_date: expiry || '',
-        initial_weight: weightOk ? round3(initial) : null,
-        current_weight: weightOk ? round3(current) : null,
+        initial_weight: baseV(weightOk ? round3(initial) : null, wUnitInitial),
+        current_weight: baseV(weightOk ? round3(current) : null, wUnitCurrent),
         // 元Excel値の控え（詳細画面の照合用）
         excel_initial_weight: initial === null ? null : round3(initial),
         excel_current_weight: current === null ? null : round3(current),
@@ -558,7 +563,7 @@ export function buildTemplate(XLSX) {
   const ws = XLSX.utils.aoa_to_sheet([
     ['農薬リスト'],
     ['農薬在庫管理システム｜一括取込テンプレート（v1.1.1）'],
-    ['4行目は見出しです。5行目以降にデータを入力してください。日付は 2026/4/1 の形式、重量は拠点で統一した単位（kg または L）で入力します。'],
+    ['4行目は見出しです。5行目以降にデータを入力してください。日付は 2026/4/1 の形式、重量は g / mL で入力します（kg / L は取込時に g / mL へ換算します）。'],
     header,
   ]);
   ws['!cols'] = [{ wch: 22 }, { wch: 26 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 12 }];

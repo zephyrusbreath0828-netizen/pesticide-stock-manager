@@ -15,7 +15,7 @@ export const STORAGE_LOCATIONS = ['神山', '木沢'];
 export const ALLOWED_EMAIL_DOMAIN = 'setolas.co.jp';
 
 /** アプリのバージョン（画面表示用） */
-export const APP_VERSION = '1.8.3';
+export const APP_VERSION = '1.8.4';
 export const APP_BUILD = '1.7.6';
 
 /** 在庫不足と判定する割合（購入時重量に対する現在在庫）。DB 側の 0.3 と揃える。 */
@@ -24,10 +24,36 @@ export const LOW_STOCK_RATIO = 0.3;
 export const LOW_STOCK_PERCENT = Math.round(LOW_STOCK_RATIO * 100);
 
 /**
- * 重量の単位。拠点で kg / L のどちらかに統一してください。
- * 農薬マスターの入荷重量・現在在庫量・使用量はすべてこの単位で扱います。
+ * 表示単位（v1.8.4）。農薬の在庫・使用量は g / mL に統一する。
+ * kg / L での表示は行わない（値は toBaseUnit() で ×1000 して表示）。
  */
-export const WEIGHT_UNIT = 'kg（=L）';
+export const WEIGHT_UNIT = 'g / mL';
+
+/** 正式単位（この2つ以外は表示しない） */
+export const BASE_UNITS = ['g', 'mL'];
+
+/** 単位を g / mL に寄せる（t → g） */
+export function baseUnitOf(unit) {
+  const u = normalizeUnit(unit);
+  if (u === 'kg' || u === 't' || u === 'g') return 'g';
+  if (u === 'L' || u === 'mL') return 'mL';
+  return u || 'g';
+}
+
+/**
+ * kg → g、L → mL に換算する（値も ×1000）。
+ * DB は元Excelの数値をそのまま保持しているため、表示・取込の両方でここを通す。
+ */
+export function toBaseUnit(value, unit) {
+  const n = Number(value);
+  const v = Number.isFinite(n) ? n : 0;
+  const u = normalizeUnit(unit);
+  if (u === 'kg') return { value: v * 1000, unit: 'g' };
+  if (u === 'L') return { value: v * 1000, unit: 'mL' };
+  if (u === 't') return { value: v * 1000000, unit: 'g' };
+  if (u === 'mL') return { value: v, unit: 'mL' };
+  return { value: v, unit: 'g' };
+}
 
 /** 投入薬量の表示単位に換算する係数（kg/L → mL/g は ×1000）。 */
 export const DOSE_FACTOR = 1000;
@@ -52,8 +78,8 @@ export function normalizeUnit(raw) {
  * 表示単位は g / mL / kg / L のいずれか。
  */
 export function stockUnitOf(containerUnit, productName = '') {
-  const u = normalizeUnit(containerUnit);
-  if (u === 'mL' || u === 'L' || u === 'g' || u === 'kg' || u === 't') return u;
+  const u = baseUnitOf(containerUnit);
+  if (u === 'mL' || u === 'g') return u;
   return /乳剤|フロアブル|液剤|ゾル|エアゾール|エマルジョン|油剤|サスペンション/.test(String(productName || ''))
     ? 'mL' : 'g';
 }

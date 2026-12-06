@@ -6,11 +6,35 @@ import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
          LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY, HAZARD_TYPES, HAZARD_TYPES_ALL,
          ALLOWED_EMAIL_DOMAIN, STORAGE_LOCATIONS, SPRAY_FIELDS, TARGET_CROPS } from './config.js';
-import { stockUnitOf, stockValue, fmtWeight, compareProductName } from './config.js';
+import { stockUnitOf, stockValue, fmtWeight, compareProductName, toBaseUnit, baseUnitOf } from './config.js';
 
-/** 在庫量をExcelの単位（g/mL/kg/L）で表示する（v1.7.6） */
-function wtUnit(lot) { return stockUnitOf(lot?.container_unit, lot?.product_name); }
-function wtText(lot, kg) { return `${fmtWeight(stockValue(kg, wtUnit(lot)))} ${wtUnit(lot)}`; }
+/** 在庫量を g / mL で表示する（v1.8.4。kg / L は ×1000 して換算） */
+function wtUnit(lot) { return baseUnitOf(stockUnitOf(lot?.container_unit, lot?.product_name)); }
+function wtText(lot, value) {
+  const b = toBaseUnit(stockValue(value), stockUnitOf(lot?.container_unit, lot?.product_name));
+  return `${fmtWeight(b.value)} ${b.unit}`;
+}
+
+/** 使用量・在庫量の表示（行ごとの単位で g / mL） */
+function qtyOf(row, value) {
+  const unit = row?.base_unit || row?.unit || row?.unit_raw || row?.source_unit || row?.container_unit || '';
+  const v = value === undefined ? (row?.base_used ?? row?.used_weight) : value;
+  return toBaseUnit(v, unit);
+}
+function qtyText(row, value) {
+  const b = qtyOf(row, value);
+  return `${fmtWeight(b.value)} ${b.unit}`;
+}
+/** g と mL を混ぜずに合計する */
+function sumByUnit(list, pick) {
+  const map = new Map();
+  for (const row of list || []) {
+    const b = pick(row);
+    map.set(b.unit, (map.get(b.unit) || 0) + b.value);
+  }
+  const parts = [...map.entries()].map(([u, v]) => `${fmtWeight(v)} ${u}`);
+  return parts.length ? parts.join(' ／ ') : `0 ${WEIGHT_UNIT}`;
+}
 
 import { normalizeChemicalType, parseTypeFile, nameKey, lotKey, similarity, parseGhsFile } from './excel.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
@@ -402,7 +426,7 @@ async function viewDashboard() {
                 <a href="#/usage?product=${encodeURIComponent(u.product_name)}">
                   <span class="feed-date">${dateJP(u.usage_date)}</span>
                   <span class="feed-main"><strong>${esc(u.product_name)}</strong><em>${esc(u.field_name || '—')} ／ ${esc(u.worker || '—')}</em></span>
-                  <span class="feed-meta">${num(u.used_weight)}</span>
+                  <span class="feed-meta">${qtyText(u)}</span>
                 </a>
               </li>`).join('')}
           </ul>` : '<div class="empty">まだ使用履歴がありません。</div>'}
@@ -1018,7 +1042,7 @@ async function openLot(lotId) {
               <td class="mono">${dateJP(u.usage_date)}</td>
               <td>${esc(u.field_name || '—')}</td>
               <td>${esc(u.worker || '—')}</td>
-              <td class="num">${num(u.used_weight)}</td>
+              <td class="num">${qtyText(u)}</td>
               <td class="num muted">${num(u.stock_after)}</td>
             </tr>`).join('')}
         </tbody>
@@ -2327,8 +2351,8 @@ async function openSpray(id) {
 /* ---------------------------------------------------------------- 防除記録の詳細（v1.8.3） */
 function sprayDetailHtml(record, details) {
   const rows = (details || []).map((d) => {
-    const used = d.used_weight ?? d.usage_stock_qty ?? d.dose_total ?? d.dose_ml;
-    const qty = used === null || used === undefined ? '—' : `${num(used, 3)}${esc(d.unit || d.source_unit || '')}`;
+    const used = d.base_used ?? d.used_weight ?? d.usage_stock_qty ?? d.dose_total ?? d.dose_ml;
+    const qty = used === null || used === undefined ? '—' : qtyText(d, used);
     return `
       <tr>
         <td><strong>${esc(d.product_name)}</strong><span class="sub-mono">${esc(d.chemical_type) || '—'}</span></td>
@@ -2405,7 +2429,7 @@ async function openProduct(productName) {
       <td class="mono">${dateJP(u.usage_date)}</td>
       <td class="mono">${esc(u.lot_id) || '—'}</td>
       <td>${esc(u.field_name) || '—'}</td>
-      <td class="num">${num(u.used_weight, 3)}${esc(u.unit || '')}</td>
+      <td class="num">${qtyText(u)}</td>
       <td class="mono">${esc(u.record_no) || '—'}</td>
     </tr>`).join('');
 
@@ -2498,11 +2522,11 @@ async function viewUsage(root, params, id) {
                 <td data-label="品名">${esc(u.product_name)}<span class="sub-mono">${esc(u.chemical_type || '')}</span></td>
                 <td data-label="散布場所">${esc(u.field_name) || '—'}</td>
                 <td data-label="作業者">${esc(u.worker) || '—'}<span class="sub-mono">確認 ${esc(u.checker) || '—'}</span></td>
-                <td data-label="投入薬量" class="num">${num(u.used_weight)}${u.actual_dilution ? `<span class="sub-mono">${num(u.actual_dilution, 0)}倍</span>` : ''}</td>
+                <td data-label="投入薬量" class="num">${qtyText(u)}${u.actual_dilution ? `<span class="sub-mono">${num(u.actual_dilution, 0)}倍</span>` : ''}</td>
                 <td data-label="在庫量" class="num">${num(u.stock_after)}</td>
                 <td class="ta-r"><button class="btn btn-sm btn-ghost btn-del" type="button"
                   data-del-usage="${esc(u.id)}"
-                  data-del-label="${esc(`${dateJP(u.usage_date)} ${u.product_name} ${num(u.used_weight)}`)}">削除</button></td>
+                  data-del-label="${esc(`${dateJP(u.usage_date)} ${u.product_name} ${qtyText(u)}`)}">削除</button></td>
               </tr>`).join('')}
           </tbody>
         </table>` : '<div class="empty">条件に合う使用履歴がありません。</div>'}
@@ -2544,7 +2568,7 @@ async function openUsage(usageId) {
       <div><span>実使用倍率</span><b>${usage.actual_dilution ? `${num(usage.actual_dilution, 0)} 倍` : '—'}</b></div>
       <div><span>散布液量</span><b>${usage.spray_volume_l ? `${num(usage.spray_volume_l, 1)} L` : '—'}</b></div>
       <div><span>使用回数</span><b>${usage.usage_count} 回</b></div>
-      <div><span>使用量</span><b>${num(usage.used_weight)} ${WEIGHT_UNIT}</b></div>
+      <div><span>使用量</span><b>${qtyText(usage)}</b></div>
       <div><span>在庫（前 → 後）</span><b>${num(usage.stock_before)} → ${num(usage.stock_after)}</b></div>
       <div><span>備考</span><b>${esc(usage.remarks) || '—'}</b></div>
     </div>
@@ -2687,7 +2711,7 @@ async function viewUsageNew(root, params, id) {
       });
       autoBackup('usage');
       toast('使用履歴を記録しました。');
-      okEl.innerHTML = `使用履歴を記録しました（使用量 ${num(result.used_weight)}、在庫 ${num(result.stock_after)}）。<a href="#/usage">一覧で確認する</a>`;
+      okEl.innerHTML = `使用履歴を記録しました（使用量 ${fmtWeight(result.used_weight)}）。<a href="#/usage">一覧で確認する</a>`;
       okEl.hidden = false;
       button.disabled = false;
       form.reset();
@@ -2712,21 +2736,29 @@ async function viewLedger(root, params, id) {
   const ledgerSql = db.ledgerSqlText(filters);
   const ledgerSource = list.length ? list[0].source : 'v_ledger';
 
-  const total = list.reduce((sum, row) => sum + Number(row.used_weight || 0), 0);
+  const totalText = sumByUnit(list, (row) => qtyOf(row));
   const byDrug = new Map();
+  const byType = new Map();
   for (const row of list) {
     const key = row.product_name;
-    const current = byDrug.get(key) || { name: key, count: 0, used: 0, type: row.chemical_type };
+    const b = qtyOf(row);
+    const current = byDrug.get(key) || { name: key, count: 0, units: {}, type: row.chemical_type };
     current.count += 1;
-    current.used += Number(row.used_weight || 0);
+    current.units[b.unit] = (current.units[b.unit] || 0) + b.value;
     byDrug.set(key, current);
+
+    const tkey = row.chemical_type || UNCLASSIFIED;
+    const t = byType.get(tkey) || { name: tkey, count: 0, units: {} };
+    t.count += 1;
+    t.units[b.unit] = (t.units[b.unit] || 0) + b.value;
+    byType.set(tkey, t);
   }
 
   root.innerHTML = `
     <div class="page-head">
       <div>
         <h2>農薬使用台帳</h2>
-        <p>${dateJP(filters.from)} 〜 ${dateJP(filters.to)} ／ ${list.length} 件 ／ 使用量合計 ${num(total)} ${WEIGHT_UNIT}</p>
+        <p>${dateJP(filters.from)} 〜 ${dateJP(filters.to)} ／ ${list.length} 件 ／ 使用量合計 ${totalText}</p>
       </div>
       <div class="spacer"></div>
       <button class="btn" type="button" data-action="ledger-csv">CSV</button>
@@ -2765,7 +2797,7 @@ async function viewLedger(root, params, id) {
                   <td class="mono">${esc(row.record_no) || '—'}</td>
                 </tr>`).join('')}
             </tbody>
-            <tfoot><tr><th colspan="6">合計</th><th class="num">${num(total)}</th><th></th></tr></tfoot>
+            <tfoot><tr><th colspan="6">合計</th><th class="num">${totalText}</th><th></th></tr></tfoot>
           </table>` : '<div class="empty">期間内の使用実績がありません。</div>'}
       </section>
 
@@ -2779,14 +2811,31 @@ async function viewLedger(root, params, id) {
                 <tr>
                   <td><span class="link-cell" data-product-open="${esc(row.name)}">${esc(row.name)}</span><span class="sub-mono">${esc(row.type || '')}</span></td>
                   <td class="num">${row.count}</td>
-                  <td class="num">${num(row.used)}</td>
+                  <td class="num">${unitsText(row.units)}</td>
                 </tr>`).join('')}
             </tbody>
           </table>` : '<div class="empty">集計対象がありません。</div>'}
       </section>
     </div>
 
-    <p class="hint">使用量は農薬マスターと同じ重量単位（${WEIGHT_UNIT}）です。投入薬量（mL/g）は使用履歴の詳細で確認できます。</p>
+    <section class="card">
+      <div class="card-head"><h3>薬剤種類別集計（単位別）</h3><span class="hint">${byType.size} 種類</span></div>
+      ${byType.size ? `
+        <table class="data compact">
+          <thead><tr><th>薬剤種類</th><th class="ta-r">回数</th><th class="ta-r">使用量（g）</th><th class="ta-r">使用量（mL）</th></tr></thead>
+          <tbody>
+            ${Array.from(byType.values()).sort((x, y) => (y.units.g || 0) + (y.units.mL || 0) - ((x.units.g || 0) + (x.units.mL || 0))).map((row) => `
+              <tr>
+                <td>${esc(row.name)}</td>
+                <td class="num">${row.count}</td>
+                <td class="num">${row.units.g ? fmtWeight(row.units.g) : '—'}</td>
+                <td class="num">${row.units.mL ? fmtWeight(row.units.mL) : '—'}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>` : '<div class="empty">集計対象がありません。</div>'}
+    </section>
+
+    <p class="hint">使用量は g と mL を分けて集計します（kg / L は使いません）。</p>
 
     <div class="card debug-panel" id="ledgerDebug">
       <div class="debug-head">
@@ -2815,7 +2864,12 @@ async function viewLedger(root, params, id) {
     location.hash = `#/ledger${qs.toString() ? `?${qs}` : ''}`;
   });
 
-  state.cache.ledger = { list, filters, total };
+  state.cache.ledger = { list, filters, totalText };
+}
+
+function unitsText(units) {
+  const parts = ['g', 'mL'].filter((u) => units && units[u]).map((u) => `${fmtWeight(units[u])} ${u}`);
+  return parts.length ? parts.join(' ／ ') : '—';
 }
 
 /* ---------------------------------------------------------------- 出力 */
