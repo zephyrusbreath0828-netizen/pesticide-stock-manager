@@ -59,7 +59,14 @@ function unwrap({ data, error }) {
   return data;
 }
 
-const rows = (res) => unwrap(res) || [];
+/**
+ * v1.7.9 修正：PostgREST のビルダーは Promise なので、そのまま分割代入すると
+ * data/error が undefined になり「常に0件」になっていた。thenable は解決してから読む。
+ */
+const rows = (res) => {
+  if (res && typeof res.then === 'function') return res.then((r) => unwrap(r) || []);
+  return unwrap(res) || [];
+};
 
 /* ------------------------------------------------------------------ 接続確認 */
 /**
@@ -416,7 +423,7 @@ export async function filterSprayRecordsByLocation(records, location) {
   for (let i = 0; i < ids.length; i += 200) {
     const chunk = ids.slice(i, i + 200);
     const { data, error } = await supabase.from('spray_record_details')
-      .select('record_id, pesticide_id').in('record_id', chunk);
+      .select('spray_record_id, pesticide_id').in('spray_record_id', chunk);
     if (error) throw new Error(toMessage(error));
     const pids = [...new Set((data || []).map((d) => d.pesticide_id).filter(Boolean))];
     if (!pids.length) continue;
@@ -424,7 +431,7 @@ export async function filterSprayRecordsByLocation(records, location) {
       .select('id, storage_location').in('id', pids);
     if (e2) throw new Error(toMessage(e2));
     const allowed = new Set((lots || []).filter((l) => l.storage_location === location).map((l) => l.id));
-    (data || []).forEach((d) => { if (allowed.has(d.pesticide_id)) hit.add(d.record_id); });
+    (data || []).forEach((d) => { if (allowed.has(d.pesticide_id)) hit.add(d.spray_record_id); });
   }
   console.log('[spray] 保管場所フィルタ', location, '→', hit.size, '/', records.length);
   return records.filter((r) => hit.has(r.id));
@@ -1111,4 +1118,125 @@ export async function verifySpraySave(recordId, ids, beforeMap) {
   }).filter((c) => c.before !== null && Math.abs(c.before - c.after) > 0.0005);
 
   return { record: rec, usageRows, ledgerRows: usageRows, counts, stockChanges };
+}
+
+
+/* ---------------------------------------------- 防除記録一覧（v1.7.9） */
+/**
+ * 状態別の件数。一覧のフィルタに関係なく、DBにある全件で数える。
+ */
+export async function fetchSprayRecordCounts() {
+  const { data, error } = await supabase.from('spray_record').select('status');
+  if (error) throw new Error(toMessage(error));
+  const byStatus = {};
+  (data || []).forEach((r) => {
+    const key = r.status || '下書き';
+    byStatus[key] = (byStatus[key] || 0) + 1;
+  });
+  return { total: (data || []).length, byStatus };
+}
+
+/** ビューが使えないとき、明細・使用履歴を突き合わせて一覧の列を埋める */
+async function enrichSprayRows(list) {
+  const ids = (list || []).map((r) => r.id).filter(Boolean);
+  if (!ids.length) return [];
+  const detailMap = new Map();
+  const usageMap = new Map();
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200);
+    const { data: ds, error } = await supabase.from('spray_record_details')
+      .select('spray_record_id, product_name, used_weight, sort_order').in('spray_record_id', chunk);
+    if (error) throw new Error(toMessage(error));
+    (ds || []).forEach((d) => {
+      const cur = detailMap.get(d.spray_record_id) || { names: [], used: 0, count: 0 };
+      cur.names.push({ name: d.product_name, order: d.sort_order });
+      cur.used += Number(d.used_weight || 0);
+      cur.count += 1;
+      detailMap.set(d.spray_record_id, cur);
+    });
+    const { data: us, error: e2 } = await supabase.from('pesticide_usage')
+      .select('spray_record_id').in('spray_record_id', chunk);
+    if (e2) throw new Error(toMessage(e2));
+    (us || []).forEach((u) => usageMap.set(u.spray_record_id, (usageMap.get(u.spray_record_id) || 0) + 1));
+  }
+  return list.map((r) => {
+    const d = detailMap.get(r.id);
+    return {
+      ...r,
+      status: r.status || '下書き',
+      detail_count: d ? d.count : 0,
+      total_used_weight: d ? d.used : 0,
+      product_names: d ? d.names.sort((a, b2) => a.order - b2.order).map((n) => n.name).join(' / ') : '',
+      usage_rows: usageMap.get(r.id) || 0,
+    };
+  });
+}
+
+/** 画面に出す「取得SQL」（PostgREST に投げている条件そのもの） */
+function spraySqlText(filters, source) {
+  const where = [];
+  if (filters.from) where.push(`spray_date >= '${filters.from}'`);
+  if (filters.to) where.push(`spray_date <= '${filters.to}'`);
+  if (filters.worker) where.push(`worker ILIKE '%${filters.worker}%'`);
+  if (filters.field) where.push(`field_name ILIKE '%${filters.field}%'`);
+  if (filters.status) where.push(`status = '${filters.status}'`);
+  return `select * from ${source}${where.length ? `\n where ${where.join('\n   and ')}` : ''}\n order by spray_date desc, record_no desc;`;
+}
+
+/**
+ * 防除記録一覧の取得（多重フォールバック付き）。
+ * 1) v_spray_record 2) 空/エラーなら spray_record を直接読んで明細・履歴で補完
+ */
+export async function fetchSprayList(filters = {}) {
+  const f = {
+    from: filters.from || '', to: filters.to || '', worker: filters.worker || '',
+    field: filters.field || '', status: filters.status || '', location: filters.location || '',
+  };
+
+  let counts = { total: 0, byStatus: {} };
+  let countError = '';
+  try {
+    counts = await fetchSprayRecordCounts();
+  } catch (err) {
+    countError = toMessage(err);
+  }
+
+  const build = (table) => {
+    let q = supabase.from(table).select('*')
+      .order('spray_date', { ascending: false }).order('record_no', { ascending: false });
+    if (f.from) q = q.gte('spray_date', f.from);
+    if (f.to) q = q.lte('spray_date', f.to);
+    if (f.worker) q = q.ilike('worker', `%${f.worker}%`);
+    if (f.field) q = q.ilike('field_name', `%${f.field}%`);
+    if (f.status) q = q.eq('status', f.status);
+    return q;
+  };
+
+  let all = [];
+  let source = 'v_spray_record';
+  let viewError = '';
+  try {
+    all = await rows(build('v_spray_record'));
+  } catch (err) {
+    viewError = toMessage(err);
+  }
+  if (viewError || (!all.length && counts.total > 0)) {
+    const base = await rows(build('spray_record'));
+    all = await enrichSprayRows(base);
+    source = viewError
+      ? `spray_record（ビュー不可：${viewError}）`
+      : 'spray_record（ビューが0件のため直接取得）';
+  }
+
+  const filtered = f.location ? await filterSprayRecordsByLocation(all, f.location) : all;
+
+  return {
+    all,
+    rows: filtered,
+    counts,
+    countError,
+    fetched: { total: all.length, matched: filtered.length, excluded: all.length - filtered.length },
+    source,
+    sql: spraySqlText(f, source.startsWith('v_spray_record') ? 'v_spray_record' : 'spray_record'),
+  };
 }

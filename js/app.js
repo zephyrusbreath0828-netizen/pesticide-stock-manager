@@ -1449,22 +1449,18 @@ async function viewSpray(root, params, id) {
     from: params.from || '', to: params.to || '', worker: params.worker || '',
     field: params.field || '', status: params.status || '', location: params.location || '',
   };
-  const allRecords = await db.fetchSprayRecords({ ...filters, location: '' });
-  // 保管場所は防除記録の明細（ロット）に紐づくため、明細から判定して絞り込む
-  const records = filters.location
-    ? await db.filterSprayRecordsByLocation(allRecords, filters.location)
-    : allRecords;
+  // v1.7.9: 一覧はビュー優先。ビューが空／不可なら spray_record から取得して補完する
+  const list = await db.fetchSprayList(filters);
   if (id !== state.renderId) return;
 
-  const counts = {};
-  SPRAY_STATUSES.forEach((s) => { counts[s] = 0; });
-  records.forEach((r) => { counts[r.status || '下書き'] = (counts[r.status || '下書き'] || 0) + 1; });
+  const records = list.rows;
+  const counts = list.counts.byStatus;
 
   root.innerHTML = `
     <div class="page-head">
       <div>
         <h2>防除記録</h2>
-        <p>${records.length} 件 ／ 在庫の減算・使用履歴の生成は「作業完了」にした時だけ実行されます。</p>
+        <p>表示 ${list.fetched.matched} 件 ／ 取得 ${list.fetched.total} 件 ／ DB ${list.counts.total} 件 ／ 在庫の減算・使用履歴の生成は「作業完了」にした時だけ実行されます。</p>
       </div>
       <div class="spacer"></div>
       <a class="btn" href="#/ledger">使用台帳</a>
@@ -1478,17 +1474,17 @@ async function viewSpray(root, params, id) {
         </a>`).join('')}
     </div>
 
-    <form class="card filter-bar" id="sprayFilter">
-      <label class="field"><span>期間（開始）</span><input type="date" name="from" value="${esc(filters.from)}"></label>
-      <label class="field"><span>期間（終了）</span><input type="date" name="to" value="${esc(filters.to)}"></label>
-      <label class="field"><span>作業者</span><input name="worker" value="${esc(filters.worker)}" placeholder="佐藤"></label>
+    <form class="card filter-bar" id="sprayFilter" autocomplete="off">
+      <label class="field"><span>期間（開始）</span><input type="date" name="from" value="${esc(filters.from)}" autocomplete="off"></label>
+      <label class="field"><span>期間（終了）</span><input type="date" name="to" value="${esc(filters.to)}" autocomplete="off"></label>
+      <label class="field"><span>作業者</span><input name="worker" value="${esc(filters.worker)}" placeholder="例：佐藤" autocomplete="off"></label>
       <label class="field"><span>保管場所</span>
         <select name="location">
           <option value="">すべて</option>
           ${STORAGE_LOCATIONS.map((loc) => `<option value="${esc(loc)}" ${filters.location === loc ? 'selected' : ''}>${esc(loc)}</option>`).join('')}
         </select>
       </label>
-      <label class="field"><span>散布場所</span><input name="field" value="${esc(filters.field)}" placeholder="第1ほ場"></label>
+      <label class="field"><span>散布場所</span><input name="field" value="${esc(filters.field)}" placeholder="例：第1ほ場" autocomplete="off"></label>
       <label class="field"><span>状態</span>
         <select name="status">
           <option value="">すべて</option>
@@ -1520,9 +1516,39 @@ async function viewSpray(root, params, id) {
           </tbody>
         </table>` : '<div class="empty">防除記録がありません。<a href="#/spray/new">1件目を作成する</a></div>'}
     </div>
+
+    <div class="card debug-panel" id="sprayDebug">
+      <div class="debug-head">
+        <strong>デバッグ情報</strong>
+        <span class="muted">取得元：${esc(list.source)}</span>
+      </div>
+      <div class="debug-nums">
+        <div><span>DB全件</span><b>${list.counts.total}</b><em>件</em></div>
+        <div><span>取得</span><b>${list.fetched.total}</b><em>件</em></div>
+        <div><span>表示</span><b>${list.fetched.matched}</b><em>件</em></div>
+        <div><span>除外</span><b>${list.fetched.excluded}</b><em>件</em></div>
+      </div>
+      ${list.countError ? `<p class="debug-note">件数の取得でエラー：${esc(list.countError)}</p>` : ''}
+      <details>
+        <summary>取得SQLを表示</summary>
+        <pre class="debug-sql">${esc(list.sql)}</pre>
+      </details>
+    </div>
   `;
 
-  $('#sprayFilter', root).addEventListener('submit', (event) => {
+  // v1.7.9: ブラウザの自動入力で「作業者・散布場所」が勝手に入り、全件除外されるのを防ぐ
+  const filterForm = $('#sprayFilter', root);
+  const applyFilterValues = () => {
+    ['from', 'to', 'worker', 'field', 'status'].forEach((key) => {
+      if (filterForm[key]) filterForm[key].value = filters[key] || '';
+    });
+    if (filterForm.location) filterForm.location.value = filters.location || '';
+  };
+  applyFilterValues();
+  setTimeout(applyFilterValues, 60);
+  setTimeout(applyFilterValues, 300);
+
+  filterForm.addEventListener('submit', (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const qs = new URLSearchParams();

@@ -1190,3 +1190,18 @@ body.is-locked { overflow: hidden; }
 .save-debug dd { margin: 0; font-family: var(--mono); }
 .save-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .form-ok { max-height: none; }
+
+/* ---------------------------------------------------------------- 一覧のデバッグ表示（v1.7.9） */
+.debug-panel { margin-top: 14px; padding: 12px 14px; background: #F7F9F8; }
+.debug-head { display: flex; gap: 10px; align-items: baseline; margin-bottom: 8px; }
+.debug-head strong { font-size: 12px; letter-spacing: .04em; }
+.debug-head .muted { font-size: 11.5px; color: var(--ink-3); }
+.debug-nums { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.debug-nums div { flex: 1 1 96px; padding: 7px 10px; background: #fff; border: 1px solid var(--line); border-radius: 8px; }
+.debug-nums span { display: block; font-size: 10.5px; color: var(--ink-3); }
+.debug-nums b { font-family: var(--mono); font-size: 15px; }
+.debug-nums em { font-style: normal; font-size: 10.5px; color: var(--ink-3); margin-left: 2px; }
+.debug-note { margin: 0 0 8px; font-size: 11.5px; color: var(--signal); }
+.debug-panel summary { cursor: pointer; font-size: 11.5px; color: var(--ink-3); }
+.debug-sql { margin: 6px 0 0; padding: 9px 11px; background: #12211E; color: #D6E6DF; border-radius: 7px;
+  font-family: var(--mono); font-size: 11px; line-height: 1.55; overflow-x: auto; white-space: pre-wrap; }
