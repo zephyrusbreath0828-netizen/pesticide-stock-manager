@@ -1158,3 +1158,12 @@ body.is-locked { overflow: hidden; }
 .ghs-details .ghs-grid { margin-top: 8px; }
 .ghs-badge { min-height: 44px; }
 .ghs-badge.is-on .ghs-img { width: 40px; height: 40px; }
+
+/* ------------------------------------------ v1.7.6 元Excel照合・取込レポート */
+.cmp-table { margin: 0 0 8px; font-size: 12.5px; }
+.cmp-ok { display: inline-block; padding: 2px 8px; border-radius: 999px; background: rgba(20,65,58,.12);
+  color: var(--pine, #14413A); font-weight: 800; font-size: 11px; }
+.cmp-ng { display: inline-block; padding: 2px 8px; border-radius: 999px; background: rgba(198,75,27,.14);
+  color: var(--signal, #C64B1B); font-weight: 800; font-size: 11px; }
+.imp-sum.imp-sum5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 720px) { .imp-sum.imp-sum5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

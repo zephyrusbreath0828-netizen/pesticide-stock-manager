@@ -8,6 +8,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './env.js';
 import { LOW_STOCK_RATIO, LOT_SELECTABLE_STATUSES, LOT_EXCLUDED_STATUSES } from './config.js';
+import { compareProductName } from './config.js';
 
 export const isConfigured = !!SUPABASE_URL && !!SUPABASE_ANON_KEY;
 
@@ -168,7 +169,7 @@ function inventoryQuery({ product = '', lot = '', location = '', status = '', le
   else if (lv === 'ok') query = query.gt('days_left', 180);
   else if (lv === 'low') query = query.eq('is_low_stock', true);
 
-  return query.order('expiry_date', { ascending: true }).order('lot_id', { ascending: true });
+  return query.order('product_name', { ascending: true }).order('lot_id', { ascending: true });
 }
 
 /** 条件の要約（デバッグ表示用） */
@@ -338,8 +339,8 @@ export async function fetchSprayCandidates(lotParam = '') {
     passed.push(row);
   });
 
-  passed.sort((a, b) => String(a.expiry_date || '').localeCompare(String(b.expiry_date || ''))
-    || String(a.lot_id || '').localeCompare(String(b.lot_id || '')));
+  passed.sort((a, b) => compareProductName(a.product_name, b.product_name)
+    || String(a.lot_id || '').localeCompare(String(b.lot_id || ''), 'ja'));
 
   out.rows = passed;
   out.afterFilter = passed.length;
@@ -576,7 +577,91 @@ export async function createPesticidesBulk(list) {
 }
 
 
-/* ------------------------------------------ v1.7.5 v_inventory 診断 */
+/**
+ * Excel取込の登録・更新（v1.7.6）
+ *   新規：これまでどおり insert
+ *   既存：農薬名＋入荷日（＋保管場所/所在）で突き合わせ、在庫量・初期数量・単位を上書き
+ * 戻り値は 新規/更新/在庫量更新/単位更新/エラー の内訳。
+ */
+export async function upsertPesticidesBulk(list) {
+  const out = { inserted: [], updated: [], weightUpdated: 0, unitUpdated: 0, failed: [], unchanged: 0 };
+  if (!list || !list.length) return out;
+
+  // 既存ロットを農薬名でまとめて取得
+  const byName = new Map();
+  const names = [...new Set(list.map((r) => r.product_name).filter(Boolean))];
+  for (let i = 0; i < names.length; i += 60) {
+    const chunk = names.slice(i, i + 60);
+    const { data, error } = await supabase.from('pesticide_master')
+      .select('id, lot_id, product_name, arrival_date, storage_location, business_office, initial_weight, current_weight, container_unit, source_unit')
+      .in('product_name', chunk);
+    if (error) throw new Error(toMessage(error));
+    (data || []).forEach((row) => {
+      if (!byName.has(row.product_name)) byName.set(row.product_name, []);
+      byName.get(row.product_name).push(row);
+    });
+  }
+
+  const same = (a, b) => String(a || '').slice(0, 10) === String(b || '').slice(0, 10);
+  const pickExisting = (row) => {
+    const cand = byName.get(row.product_name) || [];
+    if (!cand.length) return null;
+    const byDate = cand.filter((c) => same(c.arrival_date, row.arrival_date));
+    const pool = byDate.length ? byDate : cand;
+    const loc = String(row.storage_location || '');
+    const byLoc = pool.filter((c) => String(c.storage_location || '') === loc
+      || String(c.business_office || '') === loc);
+    if (byLoc.length === 1) return byLoc[0];
+    if (pool.length === 1) return pool[0];
+    return null;
+  };
+
+  const patchOf = (row, cur) => {
+    const patch = {};
+    if (Number(cur.initial_weight) !== Number(row.initial_weight)) patch.initial_weight = row.initial_weight;
+    if (Number(cur.current_weight) !== Number(row.current_weight)) patch.current_weight = row.current_weight;
+    if (String(cur.container_unit || '') !== String(row.container_unit || '')) patch.container_unit = row.container_unit;
+    if (String(cur.source_unit || '') !== String(row.source_unit || '')) patch.source_unit = row.source_unit;
+    patch.excel_initial_weight = row.excel_initial_weight;
+    patch.excel_current_weight = row.excel_current_weight;
+    patch.excel_unit = row.excel_unit || '';
+    return patch;
+  };
+
+  const inserts = [];
+  for (const row of list) {
+    const cur = pickExisting(row);
+    if (!cur) { inserts.push(row); continue; }
+    const patch = patchOf(row, cur);
+    const weightChanged = 'initial_weight' in patch || 'current_weight' in patch;
+    const unitChanged = 'container_unit' in patch || 'source_unit' in patch;
+    if (!weightChanged && !unitChanged) {
+      out.unchanged += 1;
+      continue;
+    }
+    const { error } = await supabase.from('pesticide_master').update(patch).eq('id', cur.id);
+    if (error) { out.failed.push({ row, message: toMessage(error) }); continue; }
+    out.updated.push({ id: cur.id, lot_id: cur.lot_id, product_name: cur.product_name, patch });
+    if (weightChanged) out.weightUpdated += 1;
+    if (unitChanged) out.unitUpdated += 1;
+  }
+
+  const CHUNK = 40;
+  for (let i = 0; i < inserts.length; i += CHUNK) {
+    const chunk = inserts.slice(i, i + CHUNK);
+    const { data, error } = await supabase.from('pesticide_master').insert(chunk)
+      .select('id, lot_id, product_name');
+    if (!error) { out.inserted.push(...(data || [])); continue; }
+    for (const row of chunk) {
+      const single = await supabase.from('pesticide_master').insert(row).select('id, lot_id, product_name').single();
+      if (single.error) out.failed.push({ row, message: toMessage(single.error) });
+      else out.inserted.push(single.data);
+    }
+  }
+  return out;
+}
+
+/* ------------------------------------------ v1.7.6 v_inventory 診断 */
 /**
  * 農薬一覧ビューに chemical_type があるかを確認する（読み取りのみ）。
  * 無い場合は SQL（sql/v_inventory_v1.5.4.sql）の実行が必要。
@@ -593,7 +678,7 @@ export async function probeInventoryView() {
   };
 }
 
-/* ------------------------------------------ v1.7.5 DBオブジェクト診断 */
+/* ------------------------------------------ v1.7.6 DBオブジェクト診断 */
 /** 薬剤種類更新機能が実際に使う DB オブジェクト（これ以外は使いません）。 */
 export const TYPE_IMPORT_OBJECTS = [
   { kind: 'table', name: 'pesticide_master', note: 'SELECT(id,lot_id,product_name,chemical_type) / UPDATE(chemical_type)' },
@@ -689,7 +774,7 @@ export async function diagnoseDb(scope = 'all') {
   return { items, lines, ng, unknown, ok: ng.length === 0 };
 }
 
-/* ------------------------------------------ v1.7.5 薬剤種類の一括更新 */
+/* ------------------------------------------ v1.7.6 薬剤種類の一括更新 */
 /**
  * 薬剤種類更新の前提を「読み取りのみ」で点検する。
  * 判定に使うのは chemical_type 列の有無だけ。バージョンは参考表示。
@@ -830,7 +915,7 @@ export async function fetchUnclassified() {
   return data || [];
 }
 
-/* ------------------------------------------ v1.7.5 薬剤種類管理 */
+/* ------------------------------------------ v1.7.6 薬剤種類管理 */
 /** 品名 → { chemical_type, hazard_type } の対応表（自動補完用）。 */
 export async function fetchProductTypeMap() {
   const { data, error } = await supabase.from('pesticide_master')

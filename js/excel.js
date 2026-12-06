@@ -105,7 +105,7 @@ export function normalizeChemicalType(value) {
 }
 
 
-/* ------------------------------------------ v1.7.5 照合キー（正規化） */
+/* ------------------------------------------ v1.7.6 照合キー（正規化） */
 /**
  * 農薬名の照合キー。
  * 前後空白除去 → 全角/半角統一(NFKC) → 全空白(全角含む)・改行・タブ除去 →
@@ -196,6 +196,7 @@ export function mapColumns(headerCells) {
 
 /* ------------------------------------------------------------------ 値 */
 const pad = (n) => String(n).padStart(2, '0');
+const round6 = (n) => Math.round(Number(n) * 1e6) / 1e6;
 
 function ymd(year, month, day) {
   if (!(year >= 1900 && year <= 2999) || !(month >= 1 && month <= 12) || !(day >= 1 && day <= 31)) return null;
@@ -296,6 +297,10 @@ export function parseSheet(XLSX, workbook) {
     const expiry = toISODate(pick('expiry_date'), XLSX);
     const initial = toNumber(pick('initial_weight'));
     const currentRaw = toNumber(pick('current_weight'));
+    // v1.7.6 重量の単位は「購入時重量」「棚卸時重量」の右隣の列を参照（勝手な換算はしない）
+    const wUnitInitial = unitOf('initial_weight') || unitOf('container_volume') || '';
+    const wUnitCurrent = unitOf('current_weight') || wUnitInitial;
+    const kgScale = (u) => ((u === 'g' || u === 'mL') ? 0.001 : 1);
 
     const location = [pick('loc1'), pick('loc2'), pick('loc3')]
       .map((v) => (v === null || v === undefined ? '' : String(v).trim()))
@@ -378,6 +383,11 @@ export function parseSheet(XLSX, workbook) {
         expiry_date: expiry || '',
         initial_weight: weightOk ? round3(initial) : null,
         current_weight: weightOk ? round3(current) : null,
+        // 元Excel値の控え（詳細画面の照合用）
+        excel_initial_weight: initial === null ? null : round3(initial),
+        excel_current_weight: current === null ? null : round3(current),
+        excel_unit: wUnitInitial || '',
+        source_unit: wUnitInitial || '',
       },
     });
   }
@@ -420,6 +430,10 @@ export function toPayload(records) {
     business_office: r.data.business_office || '',
     container_volume: r.data.container_volume,
     container_unit: r.data.container_unit || '',
+    source_unit: r.data.source_unit || '',
+    excel_initial_weight: r.data.excel_initial_weight,
+    excel_current_weight: r.data.excel_current_weight,
+    excel_unit: r.data.excel_unit || '',
     inventory_date: r.data.inventory_date,
     purchaser: r.data.purchaser || '',
     registration_no: r.data.registration_no || '',
@@ -454,7 +468,7 @@ export function toPayload(records) {
   }));
 }
 
-/* ------------------------------------------ v1.7.5 GHSラベル取込 */
+/* ------------------------------------------ v1.7.6 GHSラベル取込 */
 export const GHS_FIELDS = [
   { key: 'ghs_flame',       label: '炎',        aliases: ['炎'] },
   { key: 'ghs_flame_over',  label: '炎上の炎',  aliases: ['炎上の炎'] },
@@ -569,9 +583,9 @@ export function buildTemplate(XLSX) {
 
 
 /* ==================================================================
- * v1.7.5 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
+ * v1.7.6 薬剤種類の一括更新取込（Excel の B列「所在②」→ chemical_type）
  * ================================================================== */
-// v1.7.5: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
+// v1.7.6: 取込元は「所在②」（この Excel では B列）。左記の見出しが無ければ B列固定。
 const TYPE_HEADERS = ['所在②', '所在2', '所在（2）', '所在(2)', '所在Ⅱ', '所在B'];
 const STORAGE_HEADERS = [];
 const LOT_HEADERS = ['ロットID', 'ロット', 'ロット番号', 'LOTID', 'LOT'];

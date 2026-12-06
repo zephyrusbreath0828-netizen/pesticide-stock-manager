@@ -1,12 +1,17 @@
 /**
- * 農薬在庫管理システム v1.7.5 — 画面ロジック
+ * 農薬在庫管理システム v1.7.6 — 画面ロジック
  */
 import * as db from './db.js';
 import { APP_VERSION, APP_BUILD, MAX_SPRAY_ITEMS, CHEMICAL_TYPES, CHEMICAL_TYPES_ALL, UNCLASSIFIED,
          DOSE_FACTOR, WEIGHT_UNIT, SPRAY_STATUSES, SPRAY_STATUS_FLOW, SPRAY_STATUS_NOTE,
          LOT_STOCK_UNIT, LOT_FILTER_TEXT, CHEMICAL_TYPE_LEGACY, HAZARD_TYPES, HAZARD_TYPES_ALL,
          ALLOWED_EMAIL_DOMAIN, STORAGE_LOCATIONS, SPRAY_FIELDS, TARGET_CROPS } from './config.js';
-import { stockUnitOf, stockValue } from './config.js';
+import { stockUnitOf, stockValue, fmtWeight, compareProductName } from './config.js';
+
+/** 在庫量をExcelの単位（g/mL/kg/L）で表示する（v1.7.6） */
+function wtUnit(lot) { return stockUnitOf(lot?.container_unit, lot?.product_name); }
+function wtText(lot, kg) { return `${fmtWeight(stockValue(kg, wtUnit(lot)))} ${wtUnit(lot)}`; }
+
 import { normalizeChemicalType, parseTypeFile, nameKey, lotKey, similarity, parseGhsFile } from './excel.js';
 import { printDocument, downloadCsv, downloadExcel, stamp } from './exporters.js';
 import * as backup from './backup.js';
@@ -566,7 +571,7 @@ async function viewInventory(root, params, id) {
                 <td data-label="ロットID" class="mono">${esc(row.lot_id)}</td>
                 <td data-label="保管場所"><span class="chip loc-chip">${esc(row.storage_location) || '—'}</span></td>
                 <td data-label="有効期限" class="mono"><span class="dot" data-level="${row.alert_level}"></span>${dateJP(row.expiry_date)}<span class="sub-mono">${daysCell(row.days_left)}</span></td>
-                <td data-label="現在在庫量" class="num">${num(stockValue(row.current_weight), 1)} <span class="muted">${stockUnitOf(row.container_unit, row.product_name)}</span><span class="sub-mono">/ ${num(stockValue(row.initial_weight), 1)}</span></td>
+                <td data-label="現在在庫量" class="num"><b>${esc(wtText(row, row.current_weight))}</b><span class="sub-mono">/ ${esc(wtText(row, row.initial_weight))}</span></td>
                 <td data-label="状態">${statusChip(row.status)}</td>
               </tr>`).join('')}
           </tbody>
@@ -630,7 +635,7 @@ async function viewInventory(root, params, id) {
 }
 
 
-/* ------------------------------------------ v1.7.5 詳細情報 */
+/* ------------------------------------------ v1.7.6 詳細情報 */
 const DETAIL_ROWS = [
   ['所在事業所', 'business_office'],
   ['購入者', 'purchaser'],
@@ -652,7 +657,7 @@ const DETAIL_ROWS = [
   ['事推', 'jisui'],
 ];
 /**
- * GHSラベル（v1.7.5）Excel P〜X列と画像の対応
+ * GHSラベル（v1.7.6）Excel P〜X列と画像の対応
  *   P 炎 / Q 炎上の炎 / R 爆発 / S 腐食性 / T ガスボンベ
  *   U どくろ / V 感嘆符 / W 環境 / X 健康有害性
  * 画像は assets/ghs/ に配置（CSP img-src 'self' の範囲内）
@@ -675,11 +680,35 @@ function ghsImg(file, label, cls = '') {
 }
 
 /**
- * 対象作物（v1.7.5）。旧データは house_name にハウス名が入っているためそのまま表示する。
+ * 対象作物（v1.7.6）。旧データは house_name にハウス名が入っているためそのまま表示する。
  */
 function cropOf(rec) {
   if (!rec) return '';
   return String(rec.target_crop || '').trim() || String(rec.house_name || '').trim() || '';
+}
+
+/** v1.7.6 元Excel値とDB値の照合表 */
+function excelCompare(lot) {
+  if (lot.excel_current_weight === null || lot.excel_current_weight === undefined) {
+    return '<h4 class="modal-sub">元Excel値との照合</h4><p class="hint">元Excel値の記録がありません。農薬一覧の「Excel一括取込」で取り込むと照合できます。</p>';
+  }
+  const u = wtUnit(lot);
+  const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.002;
+  const line = (label, ex, db) => {
+    const ok = near(ex, db);
+    return `<tr><td>${label}</td><td class="num">${fmtWeight(ex)}</td><td class="num">${fmtWeight(db)}</td>
+      <td>${ok ? '<span class="cmp-ok">一致</span>' : '<span class="cmp-ng">不一致</span>'}</td></tr>`;
+  };
+  return `
+    <h4 class="modal-sub">元Excel値との照合（単位：${esc(u)}）</h4>
+    <table class="data cmp-table">
+      <thead><tr><th>項目</th><th class="ta-r">Excel値</th><th class="ta-r">DB値</th><th>判定</th></tr></thead>
+      <tbody>
+        ${line('在庫量（棚卸時）', lot.excel_current_weight, stockValue(lot.current_weight, u))}
+        ${line('初期数量（購入時）', lot.excel_initial_weight, stockValue(lot.initial_weight, u))}
+      </tbody>
+    </table>
+    <p class="hint">Excelの「購入時重量」「棚卸時重量」を${esc(u)}のまま表示しています。ずれている場合は「Excel一括取込」で再取込してください。</p>`;
 }
 
 function detailValue(lot, key) {
@@ -728,7 +757,7 @@ function detailBlocks(lot) {
 }
 
 
-/* ------------------------------------------ v1.7.5 詳細編集 */
+/* ------------------------------------------ v1.7.6 詳細編集 */
 const EDIT_FIELDS = [
   ['business_office', '所在事業所'], ['purchaser', '購入者'],
   ['container_volume', '容器記載容量'], ['inventory_date', '棚卸年月日', 'date'],
@@ -785,7 +814,7 @@ document.addEventListener('click', (e) => {
 });
 
 
-/* ------------------------------------------ v1.7.5 GHSラベル取込 */
+/* ------------------------------------------ v1.7.6 GHSラベル取込 */
 const GHSIMP = { parsed: null, match: null, busy: false };
 
 function ghsImpEl() { return document.getElementById('ghsImp'); }
@@ -971,8 +1000,8 @@ async function openLot(lotId) {
       <div><span>保管容器</span><b>${esc(lot.container_type) || '—'}</b></div>
       <div><span>入荷年月日</span><b>${dateJP(lot.arrival_date)}</b></div>
       <div><span>有効期限</span><b>${dateJP(lot.expiry_date)}（${daysCell(lot.days_left)}）</b></div>
-      <div><span>入荷重量</span><b>${num(stockValue(lot.initial_weight), 1)} ${stockUnitOf(lot.container_unit, lot.product_name)}<span class="muted">（${num(lot.initial_weight)} kg）</span></b></div>
-      <div><span>現在在庫量</span><b>${num(stockValue(lot.current_weight), 1)} ${stockUnitOf(lot.container_unit, lot.product_name)}<span class="muted">（${num(lot.current_weight)} kg）</span></b></div>
+      <div><span>入荷重量</span><b>${esc(wtText(lot, lot.initial_weight))}</b></div>
+      <div><span>現在在庫量</span><b>${esc(wtText(lot, lot.current_weight))}</b></div>
     </div>
 
     ${detailBlocks(lot)}
@@ -1446,7 +1475,7 @@ async function viewSprayForm(root, params, id) {
   if (cand.error) console.error('[spray] 候補の取得エラー:', cand.errorRaw || cand.error);
 
   // 農薬名の昇順（同じ名前はロット番号順）
-  const lots = cand.rows.slice().sort((a, b) => String(a.product_name || '').localeCompare(String(b.product_name || ''), 'ja')
+  const lots = cand.rows.slice().sort((a, b) => compareProductName(a.product_name, b.product_name)
     || String(a.lot_id || '').localeCompare(String(b.lot_id || ''), 'ja'));
   const today = db.todayJst();
   const autoLot = cand.lotFromUrl ? cand.lotFromUrl.id : '';
@@ -1455,7 +1484,7 @@ async function viewSprayForm(root, params, id) {
   const typeOfLot = (lot) => lot.chemical_type
     || dilutionOf(lot.product_name)?.chemical_type
     || UNCLASSIFIED;
-  // v1.7.5: 在庫に存在する種類だけに絞らず、正式分類すべてを選べるようにする
+  // v1.7.6: 在庫に存在する種類だけに絞らず、正式分類すべてを選べるようにする
   const typeOptions = Array.from(new Set(lots.map(typeOfLot).filter(Boolean))).sort();
   const typeCount = (t) => lots.filter((l) => typeOfLot(l) === t).length;
   const typeList = [
@@ -1513,7 +1542,7 @@ async function viewSprayForm(root, params, id) {
         <select class="drug-select" name="pesticide_${index + 1}">
           <option value="">— 選択 —</option>
           ${lots.filter((l) => !type || typeOfLot(l) === type).map((l) => {
-            const stockMl = stockKgOf(l) * DOSE_FACTOR;
+            const stockMl = stockKgOf(l);
             return `<option value="${esc(l.id)}" ${row.pesticide_id === l.id ? 'selected' : ''}
               data-product="${esc(l.product_name)}" data-lot="${esc(l.lot_id)}"
               data-stock="${stockKgOf(l)}" data-type="${esc(typeOfLot(l))}"
@@ -1526,7 +1555,7 @@ async function viewSprayForm(root, params, id) {
       <td class="mono readonly-cell" data-lot-no>${esc(lot ? lot.lot_id : '—')}</td>
       <td class="readonly-cell" data-hazard>${lot ? esc(lot.hazard_type || '未分類') : '—'}</td>
       <td class="num readonly-cell" data-stock>
-        ${lot ? `${num(stockValue(stockKgOf(lot)), 1)} <span class="muted">${unitOfLot(lot)}</span><span class="sub-mono">${num(stockKgOf(lot), 3)} kg換算</span>` : '—'}
+        ${lot ? `${fmtWeight(stockValue(stockKgOf(lot), unitOfLot(lot)))} <span class="muted">${unitOfLot(lot)}</span><span class="sub-mono">${num(stockKgOf(lot), 3)} kg換算</span>` : '—'}
       </td>
       <td><input type="number" class="drug-std" name="standard_${index + 1}" min="0" step="any" placeholder="600〜1000" value="${row.standard_dilution ?? ''}"></td>
       <td><input type="number" class="drug-act" name="actual_${index + 1}" min="1" step="any" placeholder="例：1000" value="${row.actual_dilution ?? ''}"></td>
@@ -1617,7 +1646,7 @@ async function viewSprayForm(root, params, id) {
       <div class="debug-panel" id="sprayDebug">
         <div class="debug-head">
           <strong>デバッグ情報</strong>
-          <span class="muted">v1.7.5 ／ 防除記録の薬剤候補</span>
+          <span class="muted">v1.7.6 ／ 防除記録の薬剤候補</span>
           <span class="spacer"></span>
           <span class="muted">${esc(new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }))}</span>
         </div>
@@ -1652,7 +1681,7 @@ async function viewSprayForm(root, params, id) {
     const stockCell = tr.querySelector('td[data-stock]');
     if (lot) {
       const kg = stockKgOf(lot);
-      stockCell.innerHTML = `${num(stockValue(kg), 1)} <span class="muted">${unitOfLot(lot)}</span>`
+      stockCell.innerHTML = `${fmtWeight(stockValue(kg, unitOfLot(lot)))} <span class="muted">${unitOfLot(lot)}</span>`
         + `<span class="sub-mono">${num(kg, 3)} kg換算</span>`;
     } else {
       stockCell.textContent = '—';
@@ -1711,9 +1740,9 @@ async function viewSprayForm(root, params, id) {
       }
 
       const usedMl = (total / act) * DOSE_FACTOR;
-      const stockMl = stockKgOf(lot) * DOSE_FACTOR;
+      const stockMl = stockKgOf(lot); // 保存値＝Excelの単位（g/mL）
       const u = unitOfLot(lot);
-      cell.innerHTML = `${num(usedMl, 1)} <span class="muted">${u}</span>`
+      cell.innerHTML = `${fmtWeight(usedMl)} <span class="muted">${u}</span>`
         + `<span class="sub-mono">${num(total / act, 3)} kg換算</span>`;
 
       if (usedMl > stockMl + 0.05) {
@@ -2418,7 +2447,7 @@ async function collectFor(kind, filters) {
 
 
 /* ================================================================
- * v1.7.5 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
+ * v1.7.6 自動補完：同一農薬名の薬剤種類が登録済みなら新規登録時に自動設定
  * ================================================================ */
 let PRODUCT_TYPE_MAP = null;
 let AUTO_TIMER = null;
@@ -2478,7 +2507,7 @@ document.addEventListener('change', (e) => {
 });
 
 /* ================================================================
- * v1.7.5 薬剤種類管理（未分類の一括編集）
+ * v1.7.6 薬剤種類管理（未分類の一括編集）
  * ================================================================ */
 const CHEM_UI = { rows: [], showAll: false, query: '', dirty: new Map(), busy: false };
 
@@ -2863,10 +2892,11 @@ async function runImport() {
   const errEl = $('#impError2');
   if (errEl) errEl.hidden = true;
   try {
-    const result = await db.createPesticidesBulk(payload);
-    if (result.done.length) autoBackup('register');
+    try { await autoBackup('register'); } catch (e) { console.warn('[import] 事前バックアップを取得できませんでした', e); }
+    const result = await db.upsertPesticidesBulk(payload);
+    if (result.inserted.length || result.updated.length) autoBackup('register');
     imp.busy = false;
-    renderImportResult(result.done, result.failed);
+    renderImportResult(result);
   } catch (err) {
     imp.busy = false;
     button.disabled = false;
@@ -2875,23 +2905,24 @@ async function runImport() {
   }
 }
 
-function renderImportResult(done, failed) {
+function renderImportResult(result) {
   impStep(3);
   const parsed = imp.parsed;
   const skipped = parsed ? parsed.records.filter((r) => !r.valid) : [];
   const reasons = [
     ...skipped.map((r) => ({ rowNo: r.rowNo, name: r.data.product_name, lot: '—', why: r.errors.join(' / ') })),
-    ...failed.map((f) => ({ rowNo: '—', name: f.row.product_name, lot: f.row.lot_id, why: f.message })),
+    ...result.failed.map((f) => ({ rowNo: '—', name: f.row.product_name, lot: f.row.lot_id || '—', why: f.message })),
   ];
-  const skipTotal = reasons.length;
-
+  const errCount = reasons.length;
   $('#impBody').innerHTML = `
-    <div class="imp-sum">
-      <div><span>登録できた件数</span><strong style="color:var(--pine)">${done.length}<em>件</em></strong></div>
-      <div><span>スキップ</span><strong style="color:${skipTotal ? 'var(--red)' : 'var(--ink-3)'}">${skipTotal}<em>行</em></strong></div>
-      <div><span>ファイル</span><strong style="font-size:11.5px">${esc(parsed ? parsed.fileName : '')}</strong></div>
+    <div class="imp-sum imp-sum5">
+      <div><span>新規登録</span><strong style="color:var(--pine)">${result.inserted.length}<em>件</em></strong></div>
+      <div><span>更新</span><strong>${result.updated.length}<em>件</em></strong></div>
+      <div><span>在庫量更新</span><strong>${result.weightUpdated}<em>件</em></strong></div>
+      <div><span>単位更新</span><strong>${result.unitUpdated}<em>件</em></strong></div>
+      <div><span>エラー</span><strong style="color:${errCount ? 'var(--red)' : 'var(--ink-3)'}">${errCount}<em>件</em></strong></div>
     </div>
-    <p class="imp-note">${done.length}件を登録しました。</p>
+    <p class="imp-note">${result.inserted.length}件を新規登録し、${result.updated.length}件を更新しました（在庫量 ${result.weightUpdated}件 / 単位 ${result.unitUpdated}件${result.unchanged ? ` / 変更なし ${result.unchanged}件` : ''}）。</p>
     ${reasons.length ? `
       <div class="imp-scroll" style="margin-top:14px">
         <table class="data imp-table">
@@ -2910,11 +2941,10 @@ function renderImportResult(done, failed) {
     <div class="form-actions">
       <a class="btn btn-primary" href="#/inventory">農薬一覧で確認する</a>
       <button class="btn btn-ghost" type="button" id="impAgain">続けて取り込む</button>
-    </div>
-  `;
+      <button class="btn btn-ghost" type="button" data-close>閉じる</button>
+    </div>`;
   const again = $('#impAgain');
   if (again) again.addEventListener('click', () => { imp.parsed = null; renderImportPick(); });
-  if (done.length) toast(`${done.length}件を取り込みました。`);
 }
 
 
@@ -2972,7 +3002,7 @@ async function viewAdmin(root, params, id) {
     <section class="card">
       <div class="card-head"><h3>システム更新の保護</h3><span class="hint">更新前バックアップ → 件数検証 → 不一致なら自動ロールバック</span></div>
       <div class="bk-update">
-        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.7.5" style="max-width:160px"></label>
+        <label class="field"><span>更新後のバージョン</span><input id="bkVersion" value="1.7.6" style="max-width:160px"></label>
         <button class="btn" type="button" data-bk="pre-update" ${isAdmin ? '' : 'disabled'}>更新前バックアップを取得</button>
         <button class="btn" type="button" data-bk="verify-update" ${isAdmin ? '' : 'disabled'}>更新後の件数を検証</button>
       </div>
@@ -3156,7 +3186,7 @@ document.addEventListener('click', async (event) => {
       const payload = backup.localBackupPayload(trigger.dataset.name);
       await confirmRestore({ payload, source: 'local', name: trigger.dataset.name });
     } else if (action === 'pre-update') {
-      const version = $('#bkVersion')?.value.trim() || '1.7.5';
+      const version = $('#bkVersion')?.value.trim() || '1.7.6';
       const result = await backup.beginUpdate(version, `v${version} への更新前バックアップ`);
       toast(`更新前バックアップを取得しました（${result.name}）。更新後に件数検証を実行してください。`);
       route();
@@ -3370,7 +3400,7 @@ boot();
 
 
 /* ==================================================================
- * v1.7.5 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
+ * v1.7.6 薬剤種類の一括更新（Excel の「薬剤種類」列 → chemical_type。所在②は保管場所）
  * ・更新するのは chemical_type のみ
  * ・照合：① lot_id → ② product_name + lot_id
  * ・未一致は必須項目が揃っていれば新規登録、揃わなければ「未一致」
