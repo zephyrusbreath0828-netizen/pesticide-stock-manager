@@ -1697,7 +1697,7 @@ async function viewSpray(root, params, id) {
           <tbody>
             ${records.map((r) => `
               <tr class="is-click" data-open-spray="${esc(r.id)}">
-                <td data-label="記録番号" class="mono">${esc(r.record_no)}</td>
+                <td data-label="記録番号" class="mono"><span class="link-cell" data-spray-detail="${esc(r.id)}">${esc(r.record_no)}</span></td>
                 <td data-label="散布日" class="mono">${dateJP(r.spray_date)}</td>
                 <td data-label="状態">${sprayStatusChip(r.status)}</td>
                 <td data-label="散布場所">${esc(r.field_name) || '—'}${cropOf(r) ? `<span class="sub-mono">${esc(cropOf(r))}</span>` : ''}</td>
@@ -2291,9 +2291,18 @@ async function viewSprayForm(root, params, id) {
   });
 }
 
+/* ---------------------------------------------------------------- 明細の配列化（v1.8.5） */
+/** 取得結果が配列／単一オブジェクト／null のいずれでも配列にする */
+function toDetailRows(details) {
+  console.log('[detail] typeof details:', typeof details, '／ Array.isArray:', Array.isArray(details));
+  if (Array.isArray(details)) return details;
+  if (details && typeof details === 'object') return [details];
+  return [];
+}
+
 /* ---------------------------------------------------------------- 防除記録の詳細（記録書） */
 function sheetHtml(record, details) {
-  const rows = details.map((d) => `
+  const rows = toDetailRows(details).map((d) => `
     <tr>
       <td>${esc(d.product_name)}</td>
       <td class="mono">${esc(d.lot_id)}</td>
@@ -2330,13 +2339,18 @@ function sheetHtml(record, details) {
     </div>`;
 }
 
+/**
+ * 防除記録の詳細画面（唯一のコンポーネント）
+ * 防除記録一覧／使用履歴一覧／農薬使用台帳 のすべてがここを呼ぶ。
+ */
 async function openSpray(id) {
   const { record, details } = await db.fetchSprayRecord(id);
+  const detailRows = toDetailRows(details);
   openModal(`防除記録 ${record.record_no}`, `
-    ${sprayDetailHtml(record, details)}
+    ${sprayDetailHtml(record, detailRows)}
     <details class="save-debug" style="margin-top:12px">
       <summary>帳票（希釈倍率計算記録書）を表示</summary>
-      ${sheetHtml(record, details)}
+      ${sheetHtml(record, detailRows)}
     </details>
     <div class="form-actions">
       <button class="btn btn-primary" type="button" data-action="print-sheet" data-id="${esc(record.id)}">PDFとして保存（印刷）</button>
@@ -2350,7 +2364,8 @@ async function openSpray(id) {
 
 /* ---------------------------------------------------------------- 防除記録の詳細（v1.8.3） */
 function sprayDetailHtml(record, details) {
-  const rows = (details || []).map((d) => {
+  const detailRows = toDetailRows(details);
+  const rows = detailRows.map((d) => {
     const used = d.base_used ?? d.used_weight ?? d.usage_stock_qty ?? d.dose_total ?? d.dose_ml;
     const qty = used === null || used === undefined ? '—' : qtyText(d, used);
     return `
@@ -2359,7 +2374,7 @@ function sprayDetailHtml(record, details) {
         <td class="mono">${esc(d.lot_id) || '—'}</td>
         <td class="ta-r">${qty}</td>
         <td class="ta-r">${d.actual_dilution ? `${num(d.actual_dilution, 0)} 倍` : '—'}</td>
-        <td>${sprayStatusChip(d.status || record.status)}</td>
+        <td>${sprayStatusChip(record.status)}</td>
       </tr>`;
   }).join('');
 
@@ -2373,8 +2388,9 @@ function sprayDetailHtml(record, details) {
       <div><span>対象作物</span><b>${esc(cropOf(record)) || '—'}</b></div>
       <div><span>散布液量</span><b>${num(record.total_spray_volume_l, 1)} L</b></div>
       <div><span>状態</span><b>${sprayStatusChip(record.status)}</b></div>
+      <div class="span-2"><span>備考</span><b>${esc(record.remarks) || '—'}</b></div>
     </div>
-    <h4 class="sub-head">使用薬剤 ${(details || []).length} 件</h4>
+    <h4 class="sub-head">使用薬剤 ${detailRows.length} 件</h4>
     <div class="save-scroll">
       <table class="mini-table">
         <thead><tr><th>農薬名</th><th>ロットID</th><th class="ta-r">使用量</th><th class="ta-r">倍率</th><th>状態</th></tr></thead>
@@ -2388,6 +2404,7 @@ async function openSprayByRecordNo(recordNo) {
   if (!recordNo) return;
   try {
     const list = await db.fetchSprayList({});
+    console.log('[spray-detail] 記録番号から解決:', recordNo);
     const hit = (list.rows || list || []).find((r) => r.record_no === recordNo);
     if (!hit) { toast(`${recordNo} の防除記録が見つかりません。`, 'err'); return; }
     await openSpray(hit.id);
@@ -2512,12 +2529,15 @@ async function viewUsage(root, params, id) {
       ${list.length ? `
         <table class="data">
           <thead>
-            <tr><th>使用年月日</th><th>ロットID</th><th>品名</th><th>散布場所</th><th>作業者 / 確認者</th><th class="ta-r">投入薬量</th><th class="ta-r">在庫量</th><th class="ta-r">操作</th></tr>
+            <tr><th>使用年月日</th><th>記録番号</th><th>ロットID</th><th>品名</th><th>散布場所</th><th>作業者 / 確認者</th><th class="ta-r">投入薬量</th><th class="ta-r">在庫量</th><th class="ta-r">操作</th></tr>
           </thead>
           <tbody>
             ${list.map((u) => `
               <tr class="is-click" data-open-usage="${esc(u.id)}">
                 <td data-label="使用年月日" class="mono">${dateJP(u.usage_date)}${u.source === 'spray' ? '<span class="tag">防除</span>' : '<span class="tag tag-manual">手動</span>'}</td>
+                <td data-label="記録番号" class="mono">${u.record_no
+                  ? `<span class="link-cell" data-spray-detail-by-no="${esc(u.record_no)}">${esc(u.record_no)}</span>`
+                  : '—'}</td>
                 <td data-label="ロットID" class="mono">${esc(u.lot_id)}</td>
                 <td data-label="品名">${esc(u.product_name)}<span class="sub-mono">${esc(u.chemical_type || '')}</span></td>
                 <td data-label="散布場所">${esc(u.field_name) || '—'}</td>
@@ -2574,7 +2594,9 @@ async function openUsage(usageId) {
     </div>
 
     ${usage.source === 'spray' ? `
-      <p class="hint">この履歴は防除記録から自動生成されています。修正・削除は防除記録側で行ってください。</p>
+      <p class="hint">この履歴は防除記録から自動生成されています。
+        ${usage.record_no ? `<a href="#" class="link-cell" data-spray-detail-by-no="${esc(usage.record_no)}">${esc(usage.record_no)} の防除記録詳細を開く</a>` : ''}
+        修正・削除は防除記録側で行ってください。</p>
       <div class="form-actions">
         <a class="btn btn-primary" href="#/spray" data-close>防除記録一覧へ</a>
       </div>` : `
@@ -3721,6 +3743,12 @@ document.addEventListener('click', async (event) => {
 document.addEventListener('click', async (event) => {
   const importBtn = event.target.closest('[data-action="import"]');
   if (importBtn) { event.preventDefault(); openImport(); return; }
+
+  const sprayDetail = event.target.closest('[data-spray-detail]');
+  if (sprayDetail) { openSpray(sprayDetail.dataset.sprayDetail); return; }
+
+  const sprayDetailNo = event.target.closest('[data-spray-detail-by-no]');
+  if (sprayDetailNo) { openSprayByRecordNo(sprayDetailNo.dataset.sprayDetailByNo); return; }
 
   const lotRow = event.target.closest('[data-open-lot]');
   if (lotRow) { openLot(lotRow.dataset.openLot); return; }

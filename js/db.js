@@ -442,10 +442,33 @@ export async function setSprayStatus(id, status) {
   return unwrap(await supabase.rpc('set_spray_status', { p_id: id, p_status: status }));
 }
 
+/** 返却値が配列でも単一オブジェクトでも配列にそろえる（v1.8.5） */
+export function toArray(value) {
+  if (Array.isArray(value)) return value;
+  if (value === null || value === undefined) return [];
+  if (typeof value === 'object') return [value];
+  return [];
+}
+
 export async function fetchSprayRecord(id) {
   const record = unwrap(await supabase.from('v_spray_record').select('*').eq('id', id).single());
-  const details = rows(supabase.from('v_spray_detail').select('*').eq('spray_record_id', id).order('sort_order'));
-  return { record, details };
+  let raw = await rows(supabase.from('v_spray_detail').select('*').eq('spray_record_id', id).order('sort_order'));
+
+  console.log('[spray-detail] typeof details:', typeof raw, '／ Array.isArray:', Array.isArray(raw));
+  if (!Array.isArray(raw)) {
+    // 単一オブジェクトで返る環境（.single 相当）を配列へ変換
+    console.warn('[spray-detail] 明細が配列ではありません。配列へ変換します。', raw);
+    raw = toArray(raw);
+  }
+  if (raw.length === 0) {
+    // ビューが引けないときはテーブル直読で補完
+    const { data } = await supabase.from('spray_record_details')
+      .select('*').eq('spray_record_id', id).order('sort_order');
+    const fallback = toArray(data);
+    if (fallback.length) { console.warn('[spray-detail] spray_record_details から補完しました', fallback.length); raw = fallback; }
+  }
+  console.log('[spray-detail] 明細件数:', raw.length);
+  return { record, details: raw };
 }
 
 export async function fetchUsage({ from = '', to = '', worker = '', product = '', field = '', lot = '' } = {}) {
