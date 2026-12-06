@@ -935,24 +935,9 @@ body.is-locked { overflow: hidden; }
   .sheet-scroll { padding: 12px 8px 32px; }
 }
 
-/* ---------------- 印刷（A4縦） ---------------- */
-@media print {
-  @page { size: A4 portrait; margin: 12mm 13mm; }
-  html, body { background: #fff !important; }
-  body { overflow: visible !important; }
-  body > *:not(#sheetPreview) { display: none !important; }
-  #sheetPreview { position: static !important; display: block !important; inset: auto !important; background: #fff !important; backdrop-filter: none !important; }
-  #sheetPreview .sheet-toolbar { display: none !important; }
-  #sheetPreview .sheet-scroll { display: block !important; overflow: visible !important; padding: 0 !important; }
-  #sheetPreview .sheet-doc {
-    width: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important;
-    box-shadow: none !important; font-size: 10pt;
-  }
-  .sheet-table, .sheet-kv { page-break-inside: auto; }
-  .sheet-table tr { page-break-inside: avoid; }
-  .sheet-sign { page-break-inside: avoid; }
-}
-
+/* ---------------- 印刷（A4縦） ----------------
+   印刷対象は #printRoot の1系統のみ。プレビューは #printRoot へ同じHTMLを流して印刷する。
+   旧ルール `body > *:not(#sheetPreview)` は #printRoot まで隠して白紙にしていたため撤去。 */
 /* ===================== v1.3.1 薬剤候補の表示 ===================== */
 .lot-candidates { margin-top: 14px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: var(--radius-lg); background: #FBFCFB; }
 .lot-cand-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 12px; }
@@ -1244,16 +1229,21 @@ tr.is-click:hover .link-cell { color: var(--signal); }
 .print-root .print-empty { padding: 40mm 0; text-align: center; font-size: 14px; letter-spacing: .06em; color: #444; }
 
 @media print {
-  @page { size: A4 portrait; margin: 12mm; }
-  html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; }
-  body > * { display: none !important; }
-  body > .print-root { display: block !important; }
-  .print-root, .print-root .print-area { display: block !important; position: static !important; }
-  .print-root .sheet-doc {
-    width: auto !important; max-width: none !important; margin: 0 !important;
-    padding: 0 !important; border: 0 !important; box-shadow: none !important; background: #fff !important;
+  @page { size: A4 portrait; margin: 12mm 13mm; }
+  html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; }
+  body.is-printing > *:not(.print-root) { display: none !important; }
+  body > .print-root, body > .print-root > .print-area { display: block !important; visibility: visible !important; }
+  .print-root, .print-root .print-area {
+    position: static !important; inset: auto !important; width: auto !important; height: auto !important;
+    max-width: none !important; overflow: visible !important; background: #fff !important;
   }
-  .print-root button, .print-root .btn, .print-root .sheet-toolbar, .print-root .no-print { display: none !important; }
+  .print-root .sheet-doc {
+    width: auto !important; min-height: 0 !important; max-width: none !important; margin: 0 !important;
+    padding: 0 !important; border: 0 !important; box-shadow: none !important; background: #fff !important;
+    font-size: 10pt !important;
+  }
+  .print-root button, .print-root .btn, .print-root .sheet-toolbar, .print-root .no-print,
+  .print-root .form-actions, .print-root .hint { display: none !important; }
   .print-root .sheet-table th, .print-root .sheet-table thead th {
     background: #F2F2F2 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact;
   }
@@ -1261,4 +1251,5 @@ tr.is-click:hover .link-cell { color: var(--signal); }
   .print-root thead { display: table-header-group; }
   .print-root .sheet-title { font-size: 17px !important; }
   #printDoc { display: none !important; }
+  #sheetPreview { display: none !important; }
 }

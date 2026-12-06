@@ -111,22 +111,48 @@ export function printRoot() {
 
 /**
  * html を #printArea に入れて印刷（= PDF保存）する。
- * 画面のボタンやモーダルは印刷対象外（CSS の @media print で body 直下の .print-root 以外を隠す）。
+ * ・#printArea は必ず document.getElementById で取得し、存在しなければエラー表示
+ * ・中身が空なら「帳票データが取得できません」を入れて白紙印刷を防ぐ
  */
-export function printHtml(html, { fileName = '' } = {}) {
+export function printHtml(html, { fileName = '', label = '帳票' } = {}) {
   const root = printRoot();
-  root.innerHTML = `<div id="printArea" class="print-area">${html || '<p class="print-empty">帳票データがありません</p>'}</div>`;
+
+  // 画面側の #printArea（プレビュー）と同じ内容をそのまま流し込む
+  root.innerHTML = '<div id="printArea" class="print-area"></div>';
+  const area = document.getElementById('printArea');
+  if (!area) {
+    console.error('[print] #printArea が生成できませんでした');
+    toastInline('印刷対象（#printArea）を作成できませんでした。');
+    return null;
+  }
+  area.innerHTML = html || '';
+  if (!area.innerHTML.trim()) area.innerHTML = '<p class="print-empty">帳票データが取得できません</p>';
+
+  // CSS に依存せず必ず表示させる（印刷時にだけ有効）
+  root.style.cssText = 'display:block !important;position:static;width:auto;height:auto;background:#fff;';
+  area.style.cssText = 'display:block !important;position:static;width:auto;height:auto;';
+
+  const info = {
+    label,
+    存在: !!document.getElementById('printArea'),
+    innerHTML長: area.innerHTML.length,
+  };
+  console.log('[print] 印刷対象', info);
+
   if (fileName) {
     const prev = document.title;
     document.title = String(fileName).replace(/\.pdf$/i, '');
     window.addEventListener('afterprint', () => { document.title = prev; }, { once: true });
   }
   document.body.classList.add('is-printing');
+
   let cleaned = false;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     document.body.classList.remove('is-printing');
+    root.style.cssText = '';
+    area.style.cssText = '';
     window.removeEventListener('afterprint', cleanup);
     setTimeout(() => {
       if (!document.body.classList.contains('is-printing')) root.innerHTML = '';
@@ -136,7 +162,19 @@ export function printHtml(html, { fileName = '' } = {}) {
   setTimeout(() => {
     window.print();
     setTimeout(cleanup, 2000);
-  }, 120);
+  }, 150);
+  return info;
+}
+
+/** 画面に短いエラーを出す（exporters から app の toast を呼べないため） */
+function toastInline(message) {
+  try {
+    const el = document.getElementById('toast');
+    if (!el) { window.alert(message); return; }
+    el.textContent = message;
+    el.hidden = false;
+    setTimeout(() => { el.hidden = true; }, 4000);
+  } catch { /* 表示できなくても処理は続ける */ }
 }
 
 /** 表組みの帳票（台帳・一覧のPDF） */

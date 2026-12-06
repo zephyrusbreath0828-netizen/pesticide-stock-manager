@@ -1,3 +1,15 @@
+## v1.8.9（2026-12-06）— PDF白紙の再修正（CSS競合が原因）
+
+- 原因は CSS。既存の `@media print` に `body > *:not(#sheetPreview) { display: none !important; }`
+  が残っており、そのセレクタ（ID指定を含む）が後の `body > .print-root` より強いため
+  **印刷対象の #printRoot まで非表示**になっていた（＝1ページ白紙）。
+  該当ルールを撤去し、印刷対象を #printRoot の1系統に統一。
+- 印刷時は `#printArea` を `document.getElementById('printArea')` で必ず取得。
+  取得できなければエラー表示、中身が空なら「帳票データが取得できません」を差し込み、白紙印刷をしない。
+- `#printRoot` / `#printArea` は印刷時にインラインで `display:block !important` を付与（CSS競合の影響を受けない）。
+- 押下時に `record_no` / `printArea の有無` / `innerHTML.length` / `detailRows.length` をコンソール出力。
+- 帳票HTMLは帳票プレビューと同じ `buildSheetDoc()` の出力をそのまま使用（専用の別テンプレートは作らない）。
+
 ## v1.8.8（2026-12-06）— 単位列の不具合修正（column m.source_unit does not exist）
 
 - `pesticide_master` に存在しない `source_unit` を参照していたため防除記録作成画面が落ちていた。

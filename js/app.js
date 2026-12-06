@@ -1605,20 +1605,26 @@ function buildSheetDoc(record, details) {
 /* ---------------------------------------------------------------- 帳票PDF（v1.8.6） */
 /** 記録IDから帳票を印刷。データが無ければ「帳票データがありません」を印刷する */
 async function printSpraySheetById(id) {
-  const root = printHtml('<p class="print-empty">帳票データを読み込んでいます…</p>');
-  void root;
   try {
     const { record, details } = await db.fetchSprayRecord(id);
     const list = toDetailRows(details);
     const doc = record ? buildSheetDoc(record, list) : '';
     const dateKey = String(record?.spray_date || todayISO()).replace(/-/g, '');
-    printHtml(doc || '<p class="print-empty">帳票データがありません</p>', {
-      fileName: record ? `防除記録_${dateKey}_${record.record_no || '未採番'}` : '防除記録',
+    const fileName = record ? `防除記録_${dateKey}_${record.record_no || '未採番'}` : '防除記録';
+
+    // 印刷直後の確認ログ（記録番号／#printArea の有無／HTML長／明細件数）
+    const info = printHtml(doc, { fileName, label: '防除記録' });
+    console.log('[print] 押下時', {
+      record_no: record?.record_no ?? null,
+      printArea: !!document.getElementById('printArea'),
+      'innerHTML.length': document.getElementById('printArea')?.innerHTML.length ?? 0,
+      'detailRows.length': list.length,
+      結果: info,
     });
-    console.log('[print] 帳票出力', { record_no: record?.record_no, 明細: list.length });
+    if (!doc) toast('帳票データが取得できません（記録または明細が空です）', 'err');
   } catch (err) {
     console.error('[print] 帳票の取得に失敗', err);
-    printHtml('<p class="print-empty">帳票データがありません</p>');
+    printHtml('<p class="print-empty">帳票データが取得できません</p>', { label: '防除記録' });
     toast(`帳票を取得できませんでした：${err.message}`, 'err');
   }
 }
@@ -1703,9 +1709,17 @@ function openSheetPreview(record, details) {
     if (kind === 'close') close();
     else {
       // 帳票プレビューも印刷専用テンプレート（#printRoot / #printArea）で出力する
+      // 画面に出ているプレビューの #printArea をそのまま印刷対象にする（再描画しない）
       const area = overlay.querySelector('#printArea');
+      const html = area ? area.innerHTML : sheetDocHtml;
+      console.log('[print] プレビューから印刷', {
+        record_no: record?.record_no ?? null,
+        プレビューprintArea: !!area,
+        'innerHTML.length': html.length,
+        'detailRows.length': toDetailRows(details).length,
+      });
       if (kind === 'pdf') toast('印刷画面で「送信先：PDFに保存」を選んでください。ファイル名は自動で入ります。');
-      printHtml(area ? area.innerHTML : sheetDocHtml, { fileName });
+      printHtml(html, { fileName, label: '帳票プレビュー' });
     }
   });
   document.addEventListener('keydown', onKey);
