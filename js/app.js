@@ -25,6 +25,24 @@ function qtyText(row, value) {
   const b = qtyOf(row, value);
   return `${fmtWeight(b.value)} ${b.unit}`;
 }
+/**
+ * 防除記録の使用量（v1.8.5）
+ * 散布液量 L × 1000 ÷ 実使用倍率 = g / mL。単位は農薬マスターの unit。
+ * 保存値が欠けていても帳票・詳細・台帳で同じ値になるよう、ここで一本化する。
+ */
+function sprayUsed(record, d) {
+  const total = Number(record?.total_spray_volume_l) || 0;
+  const dil = Number(d?.actual_dilution) || 0;
+  const unit = baseUnitOf(d?.base_unit || d?.unit_raw || d?.unit || 'g');
+  if (total > 0 && dil > 0) return { value: Math.round((total * DOSE_FACTOR / dil) * 1000) / 1000, unit };
+  const v = Number(d?.base_used ?? d?.used_weight ?? 0) || 0;
+  return { value: v, unit };
+}
+function sprayUsedText(record, d) {
+  const u = sprayUsed(record, d);
+  return `${fmtWeight(u.value)} ${u.unit}`;
+}
+
 /** g と mL を混ぜずに合計する */
 function sumByUnit(list, pick) {
   const map = new Map();
@@ -71,7 +89,9 @@ const num = (v, digits = 3) => {
   if (v === null || v === undefined || v === '') return '—';
   const n = Number(v);
   if (!Number.isFinite(n)) return '—';
-  return n.toFixed(digits).replace(/\.?0+$/, '') || '0';
+  const fixed = n.toFixed(digits);
+  // 小数点以下がある時だけ末尾0を削る（600 → 6 になる不具合の修正）
+  return fixed.includes('.') ? (fixed.replace(/\.?0+$/, '') || '0') : fixed;
 };
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -2155,7 +2175,7 @@ async function viewSprayForm(root, params, id) {
         actual_dilution: act || null,
         usage_count: Number(form[`count_${i}`].value) || 1,
         chemical_type: form[`type_${i}`].value || '',
-        used_weight: act > 0 && total > 0 ? total / act : 0,
+        used_weight: act > 0 && total > 0 ? Math.round((total * DOSE_FACTOR / act) * 1000) / 1000 : 0,
         stock_kg: lot ? stockKgOf(lot) : 0,
         unit: lot ? unitOfLot(lot) : '',
       });
@@ -2259,7 +2279,31 @@ async function viewSprayForm(root, params, id) {
       const verify = await db
         .verifySpraySave(recordId, details.map((d) => d.pesticide_id), beforeStock)
         .catch(() => null);
+      const savedRec = recordId ? await db.fetchSprayRecord(recordId).catch(() => null) : null;
+      const savedById = new Map(toDetailRows(savedRec?.details).map((d) => [d.pesticide_id, d]));
+      const dbg = details.map((d) => {
+        const sv = savedById.get(d.pesticide_id) || {};
+        const inputUsed = total * DOSE_FACTOR / Number(d.actual_dilution);
+        return {
+          品名: d.product_name || d.pesticide_id,
+          入力倍率: d.actual_dilution,
+          保存倍率: sv.actual_dilution ?? d.actual_dilution,
+          入力使用量: Math.round(inputUsed * 1000) / 1000,
+          保存使用量: sv.used_weight ?? Math.round(inputUsed * 1000) / 1000,
+          入力単位: d.unit || '—',
+          保存単位: sv.base_unit || d.unit || '—',
+        };
+      });
+      console.log('[spray-save] 入力と保存値', dbg);
       renderSpraySaveResult(okEl, { ...result, ...(sync || {}) }, header, verify);
+      okEl.insertAdjacentHTML('beforeend', `
+        <details class="save-debug" style="margin-top:8px">
+          <summary>保存値の確認（デバッグ）</summary>
+          <table class="mini-table">
+            <thead><tr><th>品名</th><th>入力倍率</th><th>保存倍率</th><th>入力使用量</th><th>保存使用量</th><th>入力単位</th><th>保存単位</th></tr></thead>
+            <tbody>${dbg.map((r) => `<tr><td>${esc(r.品名)}</td><td class="ta-r">${r.入力倍率}</td><td class="ta-r">${r.保存倍率}</td><td class="ta-r">${r.入力使用量}</td><td class="ta-r">${r.保存使用量}</td><td>${esc(r.入力単位)}</td><td>${esc(r.保存単位)}</td></tr>`).join('')}</tbody>
+          </table>
+        </details>`);
       const usageN = verify && verify.usageRows !== null ? verify.usageRows : (sync.usage_count || 0);
       const stockN = verify ? verify.stockChanges.length : Number(result.stock_rows || 0);
       toast(`防除記録 ${result.record_no} を「${result.status}」で保存しました（使用履歴 ${usageN} 件・在庫 ${stockN} 件）`);
@@ -2310,7 +2354,7 @@ function sheetHtml(record, details) {
       <td class="ta-r">${num(d.actual_dilution, 0)}</td>
       <td class="ta-r">${d.usage_count}</td>
       <td>${esc(d.chemical_type) || '—'}</td>
-      <td class="ta-r">${num(d.dose_ml, 1)}</td>
+      <td class="ta-r">${sprayUsedText(record, d)}</td>
     </tr>`).join('');
 
   return `
@@ -2366,8 +2410,7 @@ async function openSpray(id) {
 function sprayDetailHtml(record, details) {
   const detailRows = toDetailRows(details);
   const rows = detailRows.map((d) => {
-    const used = d.base_used ?? d.used_weight ?? d.usage_stock_qty ?? d.dose_total ?? d.dose_ml;
-    const qty = used === null || used === undefined ? '—' : qtyText(d, used);
+    const qty = sprayUsedText(record, d);
     return `
       <tr>
         <td><strong>${esc(d.product_name)}</strong><span class="sub-mono">${esc(d.chemical_type) || '—'}</span></td>
@@ -2588,7 +2631,9 @@ async function openUsage(usageId) {
       <div><span>実使用倍率</span><b>${usage.actual_dilution ? `${num(usage.actual_dilution, 0)} 倍` : '—'}</b></div>
       <div><span>散布液量</span><b>${usage.spray_volume_l ? `${num(usage.spray_volume_l, 1)} L` : '—'}</b></div>
       <div><span>使用回数</span><b>${usage.usage_count} 回</b></div>
-      <div><span>使用量</span><b>${qtyText(usage)}</b></div>
+      <div><span>使用量</span><b>${usage.source === 'spray'
+        ? sprayUsedText({ total_spray_volume_l: usage.spray_volume_l }, usage)
+        : qtyText(usage)}</b></div>
       <div><span>在庫（前 → 後）</span><b>${num(usage.stock_before)} → ${num(usage.stock_after)}</b></div>
       <div><span>備考</span><b>${esc(usage.remarks) || '—'}</b></div>
     </div>
@@ -2810,7 +2855,7 @@ async function viewLedger(root, params, id) {
               ${list.map((row) => `
                 <tr class="${row.record_no ? 'is-click' : ''}" ${row.record_no ? `data-ledger-spray="${esc(row.record_no)}"` : ''}>
                   <td class="mono">${dateJP(row.usage_date)}</td>
-                  <td><span class="link-cell" data-product-open="${esc(row.product_name)}">${esc(row.product_name)}</span></td>
+                  <td><span class="link-cell" data-usage-open="${esc(row.id)}">${esc(row.product_name)}</span></td>
                   <td class="mono">${esc(row.lot_id) || '—'}</td>
                   <td>${esc(row.chemical_type) || '—'}</td>
                   <td>${esc(row.field_name) || '—'}</td>
@@ -3739,6 +3784,32 @@ document.addEventListener('click', async (event) => {
   }
 });
 
+/* ---------------------------------------------------------------- バージョン表示（v1.8.5） */
+/** 左上のバージョンを app_settings.system.version と同期する */
+async function syncVersionLabel() {
+  const set = (v) => {
+    ['#appVersion', '#authVersion'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.textContent = `v${v}`;
+    });
+  };
+  set(APP_VERSION); // まずはコードの版で表示（読み込み失敗時のフォールバック）
+  try {
+    const info = await db.fetchSystemVersion();
+    if (!info.stored) {
+      await db.updateSystemVersion(APP_VERSION);
+      console.log('[version] system.version を', APP_VERSION, 'で登録しました');
+    } else if (info.stored !== APP_VERSION) {
+      await db.updateSystemVersion(APP_VERSION);
+      console.log('[version] system.version を', info.stored, '→', APP_VERSION, 'へ更新しました');
+    }
+    set(APP_VERSION);
+  } catch (err) {
+    console.warn('[version] app_settings を読めませんでした:', err.message);
+  }
+}
+syncVersionLabel();
+
 /* ---------------------------------------------------------------- 操作（委譲） */
 document.addEventListener('click', async (event) => {
   const importBtn = event.target.closest('[data-action="import"]');
@@ -3749,6 +3820,9 @@ document.addEventListener('click', async (event) => {
 
   const sprayDetailNo = event.target.closest('[data-spray-detail-by-no]');
   if (sprayDetailNo) { openSprayByRecordNo(sprayDetailNo.dataset.sprayDetailByNo); return; }
+
+  const usageOpen = event.target.closest('[data-usage-open]');
+  if (usageOpen) { openUsage(usageOpen.dataset.usageOpen); return; }
 
   const lotRow = event.target.closest('[data-open-lot]');
   if (lotRow) { openLot(lotRow.dataset.openLot); return; }

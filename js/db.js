@@ -467,6 +467,25 @@ export async function fetchSprayRecord(id) {
     const fallback = toArray(data);
     if (fallback.length) { console.warn('[spray-detail] spray_record_details から補完しました', fallback.length); raw = fallback; }
   }
+  // 単位は農薬マスターを正とする（unit='mL' なら mL、'g' なら g）
+  const ids = [...new Set(raw.map((d) => d.pesticide_id).filter(Boolean))];
+  if (ids.length) {
+    const { data: masters } = await supabase.from('pesticide_master')
+      .select('id,source_unit,container_unit').in('id', ids);
+    const map = new Map((masters || []).map((m) => [m.id, m]));
+    const bu = (u) => {
+      const t = String(u || '').toLowerCase();
+      if (t === 'kg' || t === 't' || t === 'g') return 'g';
+      if (t === 'l' || t === 'ml') return 'mL';
+      return 'g';
+    };
+    raw = raw.map((d) => {
+      const m = map.get(d.pesticide_id);
+      if (!m) return d;
+      const u = m.source_unit || m.container_unit || '';
+      return { ...d, unit_raw: d.unit_raw || u, base_unit: d.base_unit || bu(u) };
+    });
+  }
   console.log('[spray-detail] 明細件数:', raw.length);
   return { record, details: raw };
 }
@@ -1372,4 +1391,29 @@ export async function fetchDeleteLog(limit = 20) {
   const { data, error } = await supabase.rpc('fetch_delete_log', { p_limit: limit });
   if (error) throw new Error(toMessage(error));
   return Array.isArray(data) ? data : (data || []);
+}
+
+
+/* ---------------------------------------------------------------- システムバージョン（v1.8.5） */
+/** app_settings(key='system').value.version を読む */
+export async function fetchSystemVersion() {
+  try {
+    const { data, error } = await supabase.from('app_settings')
+      .select('key,value').eq('key', 'system').maybeSingle();
+    if (error) throw new Error(error.message);
+    return { stored: (data && data.value && data.value.version) || null };
+  } catch (err) {
+    throw new Error(`app_settings を読めません：${err.message}`);
+  }
+}
+
+/** app_settings(key='system').value.version を更新する（他キーは保持） */
+export async function updateSystemVersion(version) {
+  const { data, error } = await supabase.from('app_settings')
+    .select('value').eq('key', 'system').maybeSingle();
+  if (error) throw new Error(error.message);
+  const value = { ...((data && data.value) || {}), version, updated_at: new Date().toISOString() };
+  const res = await supabase.from('app_settings').update({ value }).eq('key', 'system');
+  if (res.error) throw new Error(res.error.message);
+  return value;
 }
