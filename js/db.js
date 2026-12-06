@@ -461,14 +461,65 @@ export async function fetchUsage({ from = '', to = '', worker = '', product = ''
   return rows(query);
 }
 
+/**
+ * 農薬使用台帳（v1.7.10）
+ * 以前は order('created_at') を付けていたが、v_ledger に created_at が無い環境で
+ * 「column v_ledger.created_at does not exist」になっていた。
+ * → usage_date だけで並べ、ビューが読めない環境は v_usage → pesticide_usage の順に退避する。
+ */
 export async function fetchLedger({ from = '', to = '', product = '', worker = '', field = '' } = {}) {
-  let query = supabase.from('v_ledger').select('*').order('usage_date', { ascending: true }).order('created_at', { ascending: true });
-  if (from) query = query.gte('usage_date', from);
-  if (to) query = query.lte('usage_date', to);
-  if (product) query = query.ilike('product_name', `%${product}%`);
-  if (worker) query = query.ilike('worker', `%${worker}%`);
-  if (field) query = query.ilike('field_name', `%${field}%`);
-  return rows(query);
+  const apply = (query) => {
+    let q = query;
+    if (from) q = q.gte('usage_date', from);
+    if (to) q = q.lte('usage_date', to);
+    if (product) q = q.ilike('product_name', `%${product}%`);
+    if (worker) q = q.ilike('worker', `%${worker}%`);
+    if (field) q = q.ilike('field_name', `%${field}%`);
+    return q;
+  };
+
+  const attempts = [];
+  for (const table of ['v_ledger', 'v_usage', 'pesticide_usage']) {
+    try {
+      const data = await rows(apply(supabase.from(table).select('*')
+        .order('usage_date', { ascending: true })));
+      return normalizeLedger(data, table);
+    } catch (err) {
+      attempts.push(`${table}: ${toMessage(err)}`);
+    }
+  }
+  throw new Error(`農薬使用台帳を取得できませんでした。\n${attempts.join('\n')}`);
+}
+
+/** 台帳の表示に必要な項目をそろえる（欠けている列は空文字） */
+function normalizeLedger(list, source) {
+  return (list || []).map((r) => ({
+    id: r.id,
+    usage_date: r.usage_date,
+    product_name: r.product_name || '',
+    lot_id: r.lot_id || '',
+    chemical_type: r.chemical_type || '',
+    field_name: r.field_name || '',
+    worker: r.worker || '',
+    used_weight: r.used_weight === null || r.used_weight === undefined ? 0 : Number(r.used_weight),
+    actual_dilution: r.actual_dilution,
+    standard_dilution: r.standard_dilution,
+    usage_count: r.usage_count || 1,
+    record_no: r.record_no || '',
+    unit: r.unit || r.source_unit || '',
+    source,
+  }));
+}
+
+/** 台帳画面に出す取得SQL（実際に投げている条件） */
+export function ledgerSqlText(f = {}) {
+  const where = [];
+  if (f.from) where.push(`usage_date >= '${f.from}'`);
+  if (f.to) where.push(`usage_date <= '${f.to}'`);
+  if (f.product) where.push(`product_name ILIKE '%${f.product}%'`);
+  if (f.worker) where.push(`worker ILIKE '%${f.worker}%'`);
+  if (f.field) where.push(`field_name ILIKE '%${f.field}%'`);
+  return `select usage_date, product_name, lot_id, chemical_type,\n       field_name, worker, used_weight, record_no\n  from v_ledger${where.length ? `\n where ${where.join('\n   and ')}` : ''}\n order by usage_date asc;`;
 }
 
 export async function fetchAudit(limit = 20) {

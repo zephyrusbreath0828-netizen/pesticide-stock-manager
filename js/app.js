@@ -2406,6 +2406,8 @@ async function viewLedger(root, params, id) {
   };
   const list = await db.fetchLedger(filters);
   if (id !== state.renderId) return;
+  const ledgerSql = db.ledgerSqlText(filters);
+  const ledgerSource = list.length ? list[0].source : 'v_ledger';
 
   const total = list.reduce((sum, row) => sum + Number(row.used_weight || 0), 0);
   const byDrug = new Map();
@@ -2446,19 +2448,21 @@ async function viewLedger(root, params, id) {
         <div class="card-head"><h3>使用明細</h3><span class="hint">${list.length} 件</span></div>
         ${list.length ? `
           <table class="data">
-            <thead><tr><th>使用日</th><th>薬剤名</th><th class="ta-r">使用量</th><th class="ta-r">倍率</th><th>散布場所</th><th>作業者</th></tr></thead>
+            <thead><tr><th>使用年月日</th><th>品名</th><th>ロット番号</th><th>薬剤種類</th><th>散布場所</th><th>作業者</th><th class="ta-r">使用量</th><th>防除記録番号</th></tr></thead>
             <tbody>
               ${list.map((row) => `
                 <tr>
                   <td class="mono">${dateJP(row.usage_date)}</td>
-                  <td>${esc(row.product_name)}<span class="sub-mono">${esc(row.lot_id)}</span></td>
-                  <td class="num">${num(row.used_weight)}</td>
-                  <td class="num">${row.actual_dilution ? num(row.actual_dilution, 0) : '—'}</td>
+                  <td>${esc(row.product_name)}</td>
+                  <td class="mono">${esc(row.lot_id) || '—'}</td>
+                  <td>${esc(row.chemical_type) || '—'}</td>
                   <td>${esc(row.field_name) || '—'}</td>
                   <td>${esc(row.worker) || '—'}</td>
+                  <td class="num">${num(row.used_weight)}<span class="sub-mono">${esc(row.actual_dilution ? `${num(row.actual_dilution, 0)}倍` : '')}</span></td>
+                  <td class="mono">${esc(row.record_no) || '—'}</td>
                 </tr>`).join('')}
             </tbody>
-            <tfoot><tr><th colspan="2">合計</th><th class="num">${num(total)}</th><th colspan="3"></th></tr></tfoot>
+            <tfoot><tr><th colspan="6">合計</th><th class="num">${num(total)}</th><th></th></tr></tfoot>
           </table>` : '<div class="empty">期間内の使用実績がありません。</div>'}
       </section>
 
@@ -2480,6 +2484,21 @@ async function viewLedger(root, params, id) {
     </div>
 
     <p class="hint">使用量は農薬マスターと同じ重量単位（${WEIGHT_UNIT}）です。投入薬量（mL/g）は使用履歴の詳細で確認できます。</p>
+
+    <div class="card debug-panel" id="ledgerDebug">
+      <div class="debug-head">
+        <strong>デバッグ情報</strong>
+        <span class="muted">取得元：${esc(ledgerSource)} ／ 並び順：usage_date（昇順）</span>
+      </div>
+      <div class="debug-nums">
+        <div><span>取得</span><b>${list.length}</b><em>件</em></div>
+        <div><span>期間</span><b>${esc(filters.from)}</b><em>〜 ${esc(filters.to)}</em></div>
+      </div>
+      <details>
+        <summary>取得SQLを表示</summary>
+        <pre class="debug-sql">${esc(ledgerSql)}</pre>
+      </details>
+    </div>
   `;
 
   $('#ledgerFilter', root).addEventListener('submit', (event) => {
