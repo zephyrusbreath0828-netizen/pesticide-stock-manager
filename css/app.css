@@ -1170,6 +1170,11 @@ body.is-locked { overflow: hidden; }
 
 /* ---------------------------------------------------------------- 保存結果（v1.7.7） */
 .save-head { font-size: 13px; margin-bottom: 8px; }
+.save-check { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 3px; }
+.save-check li { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; }
+.save-check li span { min-width: 118px; color: var(--ink-3); }
+.save-check li em { font-style: normal; font-family: var(--mono); }
+.save-check .na { color: var(--ink-3); }
 .save-log { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 3px; }
 .save-log li { display: flex; gap: 10px; font-size: 12.5px; }
 .save-log li span { min-width: 96px; color: var(--ink-3); }

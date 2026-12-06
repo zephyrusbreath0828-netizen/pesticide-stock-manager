@@ -666,3 +666,143 @@ select s.record_no, s.status,
   from public.spray_record s
  where (select count(*) from public.spray_record_details d where d.spray_record_id = s.id)
     <> (select count(*) from public.pesticide_usage u where u.spray_record_id = s.id);
+
+-- ============================================================================
+-- v1.7.7 追加：使用履歴の生成保証・既存記録の遡及生成・確認用
+--   （防除記録はあるのに pesticide_usage が0件、という状態を修復する）
+-- ============================================================================
+begin;
+
+-- 11) 指定した防除記録の使用履歴を「必ずある」状態にする（冪等）
+create or replace function public.ensure_spray_usage(p_id uuid)
+returns jsonb
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_status text;
+  v_detail integer;
+  v_have   integer;
+  v_made   integer := 0;
+  v_rows   integer := 0;
+  v_chg    jsonb := '[]'::jsonb;
+  v_res    jsonb;
+begin
+  select s.status into v_status from public.spray_record s where s.id = p_id;
+  if v_status is null then
+    raise exception '防除記録が見つかりません。';
+  end if;
+
+  select count(*) into v_detail from public.spray_record_details where spray_record_id = p_id;
+  select count(*) into v_have   from public.pesticide_usage   where spray_record_id = p_id;
+
+  if v_detail = 0 then
+    return jsonb_build_object('status', v_status, 'detail_count', 0,
+                              'usage_count', v_have, 'created', 0,
+                              'stock_rows', 0, 'stock_changes', '[]'::jsonb);
+  end if;
+
+  if v_have = 0 then
+    v_made := public.generate_spray_usage(p_id);
+  end if;
+
+  -- 作業完了なら在庫を再計算（在庫に数えるのは作業完了の履歴だけ）
+  if v_status = '作業完了' then
+    v_res := public.apply_spray_completion(p_id);
+    v_rows := coalesce((v_res ->> 'stock_rows')::integer, 0);
+    v_chg  := coalesce(v_res -> 'stock_changes', '[]'::jsonb);
+  end if;
+
+  select count(*) into v_have from public.pesticide_usage where spray_record_id = p_id;
+
+  return jsonb_build_object(
+    'status', v_status,
+    'detail_count', v_detail,
+    'usage_count', v_have,
+    'created', v_made,
+    'stock_rows', v_rows,
+    'stock_changes', v_chg);
+end $$;
+
+comment on function public.ensure_spray_usage(uuid) is
+  '防除記録の使用履歴が無ければ生成する（冪等）。作業完了なら在庫も再計算する';
+
+-- 12) 既存の防除記録をまとめて修復（履歴が0件の記録だけを対象。既存データは消さない）
+create or replace function public.backfill_spray_usage()
+returns jsonb
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_target  integer := 0;
+  v_made    integer := 0;
+  v_records jsonb := '[]'::jsonb;
+  r         record;
+  v_n       integer;
+begin
+  for r in
+    select s.id, s.record_no, s.status,
+           (select count(*) from public.spray_record_details d where d.spray_record_id = s.id) as detail_count
+      from public.spray_record s
+     where (select count(*) from public.spray_record_details d where d.spray_record_id = s.id) > 0
+       and not exists (select 1 from public.pesticide_usage u where u.spray_record_id = s.id)
+     order by s.spray_date, s.record_no
+  loop
+    v_target := v_target + 1;
+    v_n := public.generate_spray_usage(r.id);
+    v_made := v_made + v_n;
+    if r.status = '作業完了' then
+      perform public.apply_spray_completion(r.id);
+    end if;
+    v_records := v_records || jsonb_build_object('record_no', r.record_no, 'status', r.status, 'created', v_n);
+  end loop;
+
+  return jsonb_build_object('target_records', v_target, 'created_rows', v_made, 'records', v_records);
+end $$;
+
+comment on function public.backfill_spray_usage() is
+  '使用履歴が0件の既存防除記録に、明細から使用履歴を生成する（削除はしない）';
+
+-- 13) 確認用（アプリの保存結果にも表示する）
+create or replace function public.spray_sync_check()
+returns jsonb
+language sql
+security invoker
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'spray_record',          (select count(*) from public.spray_record),
+    'spray_record_details',  (select count(*) from public.spray_record_details),
+    'pesticide_usage',       (select count(*) from public.pesticide_usage),
+    'missing_usage',         (select count(*) from public.spray_record s
+                               where (select count(*) from public.spray_record_details d where d.spray_record_id = s.id) > 0
+                                 and not exists (select 1 from public.pesticide_usage u where u.spray_record_id = s.id)),
+    'status_counts',         (select coalesce(jsonb_object_agg(t.status, t.n), '{}'::jsonb)
+                                from (select coalesce(status, '未設定') as status, count(*) n
+                                        from public.spray_record group by 1) t));
+$$;
+
+grant execute on function public.ensure_spray_usage(uuid) to authenticated;
+grant execute on function public.backfill_spray_usage() to authenticated;
+grant execute on function public.spray_sync_check() to authenticated;
+
+commit;
+
+-- ============================================================================
+-- 14) 既存記録の修復（この2行を実行するだけで、履歴0件の記録に履歴が作られる）
+-- ============================================================================
+select public.backfill_spray_usage();
+
+-- 修復後の件数（3テーブル）
+select 'spray_record' as table_name, count(*) as rows from public.spray_record
+union all select 'spray_record_details', count(*) from public.spray_record_details
+union all select 'pesticide_usage', count(*) from public.pesticide_usage;
+
+-- 履歴が作られた記録の内訳
+select s.record_no, s.status,
+       (select count(*) from public.spray_record_details d where d.spray_record_id = s.id) as details,
+       (select count(*) from public.pesticide_usage u where u.spray_record_id = s.id) as usage
+  from public.spray_record s
+ order by s.record_no;

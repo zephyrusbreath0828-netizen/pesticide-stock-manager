@@ -985,3 +985,130 @@ export async function fetchChemicalTypeCounts() {
       .sort((a, b) => b.count - a.count || String(a.chemical_type).localeCompare(String(b.chemical_type), 'ja')),
   };
 }
+
+
+/* ---------------------------------------------- 防除記録→使用履歴の反映保証（v1.7.7） */
+/** 指定した防除記録に紐づく使用履歴の件数 */
+export async function countUsageForRecord(recordId) {
+  const { count, error } = await supabase
+    .from('pesticide_usage').select('id', { count: 'exact', head: true })
+    .eq('spray_record_id', recordId);
+  if (error) throw new Error(toMessage(error));
+  return count || 0;
+}
+
+/** 3テーブルの件数（保存後の確認用） */
+export async function fetchTableCounts() {
+  const [a, b, c] = await Promise.all([
+    supabase.from('spray_record').select('id', { count: 'exact', head: true }),
+    supabase.from('spray_record_details').select('id', { count: 'exact', head: true }),
+    supabase.from('pesticide_usage').select('id', { count: 'exact', head: true }),
+  ]);
+  return {
+    spray_record: a.count ?? null,
+    spray_record_details: b.count ?? null,
+    pesticide_usage: c.count ?? null,
+  };
+}
+
+/** ロットの現在庫・単位（保存前後の比較用） */
+export async function fetchLotStocks(ids) {
+  const list = (ids || []).filter(Boolean);
+  if (!list.length) return [];
+  const { data, error } = await supabase
+    .from('pesticide_master')
+    .select('id, product_name, lot_id, current_weight, status, source_unit, container_unit')
+    .in('id', list);
+  if (error) throw new Error(toMessage(error));
+  return data || [];
+}
+
+/**
+ * 保存後に使用履歴が0件なら、その場で作る（冪等）。
+ * 1) 既にあれば何もしない 2) RPC ensure_spray_usage 3) 旧DBならRESTで直接生成
+ */
+export async function ensureSprayUsageSafe(recordId, details, header) {
+  const have = await countUsageForRecord(recordId).catch(() => 0);
+  if (have > 0) return { created: 0, usage_count: have, via: 'existing' };
+
+  try {
+    const { data, error } = await supabase.rpc('ensure_spray_usage', { p_id: recordId });
+    if (error) throw new Error(toMessage(error));
+    return { ...(data || {}), via: 'rpc' };
+  } catch (err) {
+    const msg = String(err && err.message ? err.message : err);
+    if (!/関数が見つかりません|does not exist|PGRST202|Could not find the function/i.test(msg)) throw err;
+  }
+
+  // 旧DB向けフォールバック：明細から使用履歴を作る（既存データは消さない）
+  const total = Number(header.total_spray_volume_l || 0);
+  const lots = await fetchLotStocks(details.map((d) => d.pesticide_id));
+  const lotOf = (id) => lots.find((l) => l.id === id) || {};
+  const doseOf = (dil) => Math.round((total / Number(dil || 1)) * 1000 * 100) / 100;
+  const rowsOut = details.map((d) => {
+    const lot = lotOf(d.pesticide_id);
+    const unit = lot.source_unit || lot.container_unit || '';
+    const factor = (unit === 'g' || unit === 'mL' || unit === 'ml') ? 1000 : 1;
+    return {
+      spray_record_id: recordId,
+      pesticide_id: d.pesticide_id,
+      usage_date: header.spray_date,
+      field_name: [header.field_name, header.house_name].filter(Boolean).join(' '),
+      worker: header.worker || '',
+      checker: header.checker || '',
+      lot_id: lot.lot_id || '',
+      product_name: lot.product_name || '',
+      chemical_type: d.chemical_type || '',
+      standard_dilution: d.standard_dilution || null,
+      actual_dilution: d.actual_dilution,
+      spray_volume_l: total,
+      used_weight: Math.round((total / Number(d.actual_dilution || 1)) * factor * 1000) / 1000,
+      usage_count: d.usage_count || 1,
+      remarks: header.remarks || '',
+      source: 'spray',
+    };
+  });
+
+  const { error: insErr } = await supabase.from('pesticide_usage').insert(rowsOut);
+  if (insErr) throw new Error(toMessage(insErr));
+
+  for (const r of rowsOut) {
+    await supabase.from('spray_record_details')
+      .update({ used_weight: r.used_weight, dose_ml: doseOf(r.actual_dilution) })
+      .eq('spray_record_id', recordId)
+      .eq('pesticide_id', r.pesticide_id);
+  }
+
+  const now = await countUsageForRecord(recordId).catch(() => rowsOut.length);
+  return { created: rowsOut.length, usage_count: now, via: 'rest' };
+}
+
+/** 保存結果の検証（実際にDBから読み直して数える） */
+export async function verifySpraySave(recordId, ids, beforeMap) {
+  const [rec, usageRows, counts, stocks] = await Promise.all([
+    recordId
+      ? supabase.from('v_spray_record')
+        .select('id, record_no, status, detail_count, usage_rows')
+        .eq('id', recordId).maybeSingle()
+        .then((r) => r.data || null).catch(() => null)
+      : Promise.resolve(null),
+    recordId ? countUsageForRecord(recordId).catch(() => null) : Promise.resolve(null),
+    fetchTableCounts().catch(() => null),
+    fetchLotStocks(ids).catch(() => []),
+  ]);
+
+  const stockChanges = (stocks || []).map((l) => {
+    const b = beforeMap && beforeMap[l.id] !== undefined ? Number(beforeMap[l.id]) : null;
+    const a = Number(l.current_weight || 0);
+    return {
+      product_name: l.product_name,
+      lot_id: l.lot_id,
+      unit: l.source_unit || l.container_unit || '',
+      before: b,
+      after: a,
+      used: b === null ? null : Math.round((b - a) * 1000) / 1000,
+    };
+  }).filter((c) => c.before !== null && Math.abs(c.before - c.after) > 0.0005);
+
+  return { record: rec, usageRows, ledgerRows: usageRows, counts, stockChanges };
+}

@@ -1180,42 +1180,64 @@ function sprayStatusOptions(current, { all = false } = {}) {
  * 保存処理の実行ログ・生成件数・在庫の前後・デバッグ情報を表示する。
  * 状態が undefined のまま表示される不具合の再発防止として、値は必ず文字列化して出す。
  */
-function renderSpraySaveResult(el, result, header) {
+function renderSpraySaveResult(el, result, header, extra) {
   const r = result || {};
+  const v = extra || {};
   const status = r.status || header.status || '作業完了';
-  const applied = r.stock_applied === true || status === '作業完了';
-  const changes = Array.isArray(r.stock_changes) ? r.stock_changes : [];
-  const rows = changes.map((c) => `
+  const applied = status === '作業完了';
+  const detailN = Number((v.record && v.record.detail_count) || r.detail_count || 0);
+  const usageN = v.usageRows !== null && v.usageRows !== undefined
+    ? Number(v.usageRows)
+    : Number(r.usage_rows || 0);
+  const changes = Array.isArray(v.stockChanges) && v.stockChanges.length
+    ? v.stockChanges
+    : (Array.isArray(r.stock_changes) ? r.stock_changes : []);
+  const counts = v.counts || null;
+
+  const tick = (ok) => (ok ? '<b class="ok">✓</b>' : '<b class="na">—</b>');
+  const rowsHtml = changes.map((c) => `
     <tr>
       <td>${esc(c.product_name || '')}</td>
       <td class="mono">${esc(c.lot_id || '')}</td>
-      <td class="num">${num(c.before, 3)}${esc(c.unit || '')}</td>
-      <td class="num">→</td>
-      <td class="num"><b>${num(c.after, 3)}${esc(c.unit || '')}</b></td>
-      <td class="num">${num(c.used, 3)}${esc(c.unit || '')}</td>
+      <td class="ta-r">${c.before === null || c.before === undefined ? '—' : num(c.before, 3) + esc(c.unit || '')}</td>
+      <td class="ta-r">→</td>
+      <td class="ta-r"><b>${num(c.after, 3)}${esc(c.unit || '')}</b></td>
+      <td class="ta-r">${c.used === null || c.used === undefined ? '—' : num(c.used, 3) + esc(c.unit || '')}</td>
     </tr>`).join('');
-
-  const mark = (ok) => ok ? '<b class="ok">実行</b>' : '<span class="muted">対象外</span>';
 
   el.innerHTML = `
     <div class="save-head">
       記録番号「<strong class="mono">${esc(r.record_no || '—')}</strong>」を
       「<strong>${esc(status)}</strong>」で保存しました。
     </div>
-    <ul class="save-log">
-      <li><span>状態</span><b>${esc(status)}</b></li>
-      <li><span>在庫更新</span>${mark(applied)}${applied ? `（${Number(r.stock_rows || 0)}件）` : '（「作業完了」にすると反映）'}</li>
-      <li><span>使用履歴生成</span>${mark(applied)}${applied ? `（生成件数：${Number(r.usage_rows || 0)}）` : ''}</li>
-      <li><span>使用台帳反映</span>${mark(applied)}${applied ? `（${Number(r.ledger_rows || 0)}件）` : ''}</li>
-      <li><span>保存件数</span><b>${Number(r.saved_rows || 1)}件</b></li>
+    <ul class="save-check">
+      <li>${tick(!!r.record_no)}<span>防除記録の保存</span><em class="mono">${esc(r.record_no || '—')}</em></li>
+      <li>${tick(detailN > 0)}<span>明細の保存</span><em>${detailN}件</em></li>
+      <li>${tick(usageN > 0)}<span>使用履歴の作成</span><em>${usageN}件</em></li>
+      <li>${tick(changes.length > 0)}<span>在庫の更新</span><em>${changes.length}件${changes.length === 0 && !applied ? '（状態が作業完了ではないため据え置き）' : ''}</em></li>
+      <li>${tick(usageN > 0)}<span>使用台帳への反映</span><em>${usageN}件（pesticide_usage から集計）</em></li>
     </ul>
-    ${rows ? `
+    ${rowsHtml ? `
       <div class="save-stock">
-        <div class="save-sub">在庫の更新</div>
+        <div class="save-sub">在庫の更新（保存前 → 保存後）</div>
         <div class="save-scroll">
           <table class="mini-table">
-            <thead><tr><th>農薬名</th><th>ロット</th><th class="ta-r">更新前</th><th></th><th class="ta-r">更新後</th><th class="ta-r">使用量</th></tr></thead>
-            <tbody>${rows}</tbody>
+            <thead><tr><th>農薬名</th><th>ロット</th><th class="ta-r">更新前</th><th></th><th class="ta-r">更新後</th><th class="ta-r">減算量</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>` : ''}
+    ${counts ? `
+      <div class="save-stock">
+        <div class="save-sub">確認SQL（DBの現在件数）</div>
+        <div class="save-scroll">
+          <table class="mini-table">
+            <thead><tr><th>テーブル</th><th class="ta-r">件数</th></tr></thead>
+            <tbody>
+              <tr><td>spray_record</td><td class="ta-r mono">${counts.spray_record ?? '—'}</td></tr>
+              <tr><td>spray_record_details</td><td class="ta-r mono">${counts.spray_record_details ?? '—'}</td></tr>
+              <tr><td>pesticide_usage</td><td class="ta-r mono">${counts.pesticide_usage ?? '—'}</td></tr>
+            </tbody>
           </table>
         </div>
       </div>` : ''}
@@ -1225,14 +1247,17 @@ function renderSpraySaveResult(el, result, header) {
         <dt>記録番号</dt><dd class="mono">${esc(r.record_no || '—')}</dd>
         <dt>status</dt><dd>${esc(status)}</dd>
         <dt>spray_record_id</dt><dd class="mono">${esc(r.spray_record_id || r.id || '—')}</dd>
-        <dt>detail件数</dt><dd>${Number(r.detail_count || 0)}</dd>
-        <dt>生成履歴件数</dt><dd>${Number(r.usage_rows || 0)}</dd>
-        <dt>在庫更新件数</dt><dd>${Number(r.stock_rows || 0)}</dd>
+        <dt>detail件数</dt><dd>${detailN}</dd>
+        <dt>生成履歴件数</dt><dd>${usageN}</dd>
+        <dt>在庫更新件数</dt><dd>${changes.length}</dd>
+        <dt>履歴の生成経路</dt><dd>${esc(r.via || '—')}${r.created ? `（新規 ${Number(r.created)}件）` : ''}</dd>
+        ${r.error ? `<dt>補正エラー</dt><dd>${esc(r.error)}</dd>` : ''}
       </dl>
     </details>
     <div class="save-actions">
-      <a class="btn btn-sm" href="#/spray">使用履歴一覧を見る</a>
-      <a class="btn btn-sm btn-ghost" href="#/inventory">農薬一覧（在庫）を見る</a>
+      <a class="btn btn-sm" href="#/usage">使用履歴一覧を見る</a>
+      <a class="btn btn-sm btn-ghost" href="#/ledger">農薬使用台帳を見る</a>
+      <a class="btn btn-sm btn-ghost" href="#/inventory">農薬一覧（在庫）</a>
     </div>`;
   el.hidden = false;
 }
@@ -2000,12 +2025,21 @@ async function viewSprayForm(root, params, id) {
     button.disabled = true;
     button.textContent = '保存しています…';
     try {
+      const beforeStock = new Map(lots.map((l) => [l.id, Number(l.current_weight || 0)]));
       const result = await db.saveSprayRecord(header, details);
+      const recordId = result.spray_record_id || result.id || null;
+      // 保存直後に使用履歴を確認し、0件ならその場で作る（DB関数が旧版でも必ず反映させる）
+      const sync = recordId
+        ? await db.ensureSprayUsageSafe(recordId, details, header).catch((e) => ({ error: e.message, usage_count: 0 }))
+        : { error: '記録IDを取得できませんでした', usage_count: 0 };
       autoBackup('spray');
-      renderSpraySaveResult(okEl, result, header);
-      toast(result.stock_applied
-        ? `防除記録 ${result.record_no} を「${result.status}」で保存しました（使用履歴 ${result.usage_rows} 件・在庫 ${result.stock_rows} 件を更新）`
-        : `防除記録 ${result.record_no} を「${result.status}」で保存しました（在庫は更新されません）`);
+      const verify = await db
+        .verifySpraySave(recordId, details.map((d) => d.pesticide_id), beforeStock)
+        .catch(() => null);
+      renderSpraySaveResult(okEl, { ...result, ...(sync || {}) }, header, verify);
+      const usageN = verify && verify.usageRows !== null ? verify.usageRows : (sync.usage_count || 0);
+      const stockN = verify ? verify.stockChanges.length : Number(result.stock_rows || 0);
+      toast(`防除記録 ${result.record_no} を「${result.status}」で保存しました（使用履歴 ${usageN} 件・在庫 ${stockN} 件）`);
       if (editing) {
         // 一覧へ戻ると再取得される（キャッシュなし）
         setTimeout(() => { location.hash = '#/spray'; }, 1500);
