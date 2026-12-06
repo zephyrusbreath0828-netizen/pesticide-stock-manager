@@ -726,19 +726,30 @@ const DETAIL_ROWS = [
   ['棚卸年月日', (l) => (l.inventory_date ? dateJP(l.inventory_date) : '')],
   ['登録番号', 'registration_no'],
   ['CAS No', 'cas_no'],
-  ['SDS入手', 'sds_available'],
-  ['毒劇物', 'poison_class'],
+  ['SDS入手', (l) => sdsText(l)],
+  ['毒劇物区分', (l) => l.poison_category || l.poison_class || ''],
+  ['消防法', 'fire_service_act'],
+  ['リスクアセスメント', 'risk_assessment'],
   ['劇物 別表第2', 'poison_appendix2'],
   ['劇物 別表第2-94', 'poison_appendix2_94'],
   ['PRTR 種別', 'prtr_type'],
   ['PRTR 政令番号', 'prtr_law_no'],
   ['PRTR 管理番号', 'prtr_mgmt_no'],
-  ['消防法', 'fire_service_act'],
   ['特化則', 'special_rule'],
   ['有機則', 'organic_rule'],
-  ['リスクアセスメント', 'risk_assessment'],
   ['事推', 'jisui'],
 ];
+
+/** SDS入手の表示（v1.9.1）。真偽値列 → 旧テキスト列の順に判定する。 */
+function sdsText(lot) {
+  const raw = lot.sds_available_bool !== undefined && lot.sds_available_bool !== null
+    ? lot.sds_available_bool
+    : lot.sds_available;
+  if (raw === true || raw === 'true' || raw === 1) return '○ 入手済み';
+  const t = String(raw ?? '').trim().toLowerCase();
+  if (['○', '〇', '有', 'yes', 'y', 't', '1'].includes(t)) return '○ 入手済み';
+  return '未入手';
+}
 /**
  * GHSラベル（v1.7.6）Excel P〜X列と画像の対応
  *   P 炎 / Q 炎上の炎 / R 爆発 / S 腐食性 / T ガスボンベ
@@ -845,7 +856,7 @@ const EDIT_FIELDS = [
   ['business_office', '所在事業所'], ['purchaser', '購入者'],
   ['container_volume', '容器記載容量'], ['inventory_date', '棚卸年月日', 'date'],
   ['registration_no', '登録番号'], ['cas_no', 'CAS No'], ['sds_available', 'SDS入手'],
-  ['poison_class', '毒劇物'], ['poison_appendix2', '劇物 別表第2'], ['poison_appendix2_94', '劇物 別表第2-94'],
+  ['poison_category', '毒劇物'], ['poison_appendix2', '劇物 別表第2'], ['poison_appendix2_94', '劇物 別表第2-94'],
   ['prtr_type', 'PRTR種別'], ['prtr_law_no', 'PRTR政令番号'], ['prtr_mgmt_no', 'PRTR管理番号'],
   ['fire_service_act', '消防法'], ['special_rule', '特化則'], ['organic_rule', '有機則'],
   ['risk_assessment', 'リスクアセスメント'], ['jisui', '事推'],
@@ -3058,8 +3069,10 @@ const COLUMNS = {
     { label: '薬剤種類', value: 'chemical_type' },
     { label: '法規区分', value: 'hazard_type' },
     { label: '登録番号', value: 'registration_no' },
+    { label: '購入者', value: 'purchaser' },
     { label: 'CAS No', value: 'cas_no' },
-    { label: '毒劇物', value: 'poison_class' },
+    { label: 'SDS入手', value: (r) => sdsText(r) },
+    { label: '毒劇物区分', value: (r) => r.poison_category || r.poison_class || '' },
     { label: '消防法', value: 'fire_service_act' },
     { label: '特化則', value: 'special_rule' },
     { label: '有機則', value: 'organic_rule' },

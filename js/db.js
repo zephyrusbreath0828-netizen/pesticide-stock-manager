@@ -260,6 +260,16 @@ export async function diagnoseInventory(filters = {}) {
 
 export async function fetchLot(id) {
   const lot = unwrap(await supabase.from('v_inventory').select('*').eq('id', id).single());
+  // v1.9.1 追加項目はマスターから直接読む（v_inventory を作り直さなくても詳細画面に出せる）。
+  // 列が未作成でも詳細画面は壊れない（取得できた項目だけ合成する）。
+  try {
+    const { data: extra, error: extraErr } = await supabase.from('pesticide_master')
+      .select('purchaser, cas_no, sds_available, sds_available_bool, poison_category, poison_class, fire_service_act, risk_assessment')
+      .eq('id', id).maybeSingle();
+    if (!extraErr && extra) {
+      Object.entries(extra).forEach(([k, v]) => { if (v !== null && v !== undefined && v !== '') lot[k] = v; });
+    }
+  } catch (err) { console.warn('[detail] 追加項目の取得をスキップ', err); }
   const usages = await fetchUsage({ lot: id });
   return { lot, usages };
 }
@@ -578,7 +588,7 @@ export async function createPesticide(payload) {
 }
 
 const DETAIL_FIELDS = ['business_office','container_volume','inventory_date','purchaser','registration_no',
-  'cas_no','sds_available','poison_class','poison_appendix2','poison_appendix2_94',
+  'cas_no','sds_available','poison_category','poison_class','poison_appendix2','poison_appendix2_94',
   'prtr_type','prtr_law_no','prtr_mgmt_no','fire_service_act','special_rule','organic_rule',
   'risk_assessment','jisui','ghs_flame','ghs_flame_over','ghs_explosion','ghs_corrosive','ghs_gas_cyl',
   'ghs_skull','ghs_exclamation','ghs_environment','ghs_health'];
@@ -684,8 +694,11 @@ export async function createPesticidesBulk(list) {
  *   既存：農薬名＋入荷日（＋保管場所/所在）で突き合わせ、在庫量・初期数量・単位を上書き
  * 戻り値は 新規/更新/在庫量更新/単位更新/エラー の内訳。
  */
+/** v1.9.1 再取込で上書きする詳細項目 */
+const DETAIL_SYNC_FIELDS = ['purchaser', 'cas_no', 'sds_available', 'poison_category', 'fire_service_act', 'risk_assessment'];
+
 export async function upsertPesticidesBulk(list) {
-  const out = { inserted: [], updated: [], weightUpdated: 0, unitUpdated: 0, failed: [], unchanged: 0 };
+  const out = { inserted: [], updated: [], weightUpdated: 0, unitUpdated: 0, detailUpdated: 0, failed: [], unchanged: 0 };
   if (!list || !list.length) return out;
 
   // 既存ロットを農薬名でまとめて取得
@@ -726,6 +739,12 @@ export async function upsertPesticidesBulk(list) {
     patch.excel_initial_weight = row.excel_initial_weight;
     patch.excel_current_weight = row.excel_current_weight;
     patch.excel_unit = row.excel_unit || '';
+    // v1.9.1 詳細項目（購入者 / CAS No / SDS入手 / 毒劇物区分 / 消防法 / リスクアセスメント）は
+    // 再取込で上書きする。値が変わった項目だけを patch に載せる。
+    for (const k of DETAIL_SYNC_FIELDS) {
+      if (!(k in row)) continue;
+      if (String(cur[k] ?? '') !== String(row[k] ?? '')) patch[k] = row[k] === '' ? null : row[k];
+    }
     return patch;
   };
 
@@ -736,7 +755,8 @@ export async function upsertPesticidesBulk(list) {
     const patch = patchOf(row, cur);
     const weightChanged = 'initial_weight' in patch || 'current_weight' in patch;
     const unitChanged = 'unit' in patch || 'container_unit' in patch || 'source_unit' in patch;
-    if (!weightChanged && !unitChanged) {
+    const detailChanged = DETAIL_SYNC_FIELDS.some((k) => k in patch);
+    if (!weightChanged && !unitChanged && !detailChanged) {
       out.unchanged += 1;
       continue;
     }
@@ -745,6 +765,7 @@ export async function upsertPesticidesBulk(list) {
     out.updated.push({ id: cur.id, lot_id: cur.lot_id, product_name: cur.product_name, patch });
     if (weightChanged) out.weightUpdated += 1;
     if (unitChanged) out.unitUpdated += 1;
+    if (detailChanged) out.detailUpdated += 1;
   }
 
   const CHUNK = 40;

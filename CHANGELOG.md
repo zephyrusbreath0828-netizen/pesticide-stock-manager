@@ -1,3 +1,15 @@
+## v1.9.1（2026-12-06）— Excel再取込に伴う農薬マスター項目拡張
+
+- 新規列：`purchaser`（購入者）／`cas_no`（CAS No）／`poison_category`（毒劇物区分）／
+  `fire_service_act`（消防法）／`risk_assessment`（リスクアセスメント）。追加のみ（DROP/TRUNCATE なし）。
+- `sds_available` は v1.6.1 から text（`○`／空欄）で運用中。複数ビューが参照しているため型変更はせず、
+  真偽値は生成列 `sds_available_bool` で持つ（既存値から自動計算）。
+- Excel取込：`毒劇物` 列を `poison_category` へ。既存レコードは購入者・CAS No・SDS・毒劇物区分・消防法・
+  リスクの6項目を上書きし、新規行は追加（`detailUpdated` を取込結果に表示）。
+- 農薬詳細画面：購入者 → CAS No → SDS入手 → 毒劇物区分 → 消防法 → リスクアセスメント の順で表示。
+  一覧・CSV 出力にも同項目を追加。
+- 詳細画面の追加項目はマスターから直接取得して合成（`v_inventory` を作り直さない）。
+
 ## v1.9.0（2026-12-06）— 散布場所の選択UIを全画面で統一
 
 - 散布場所マスターを `js/app.js` の `FIELD_MASTER` 1箇所に集約（初期値は `SPRAY_FIELDS`）。
